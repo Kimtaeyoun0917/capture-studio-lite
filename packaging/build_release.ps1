@@ -10,7 +10,7 @@ $env:CSL_SYSTEM_CRT_DIR = Join-Path $env:SystemRoot "System32"
 
 function Show-CrashEventLog {
     try {
-        Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 3 -ErrorAction Stop | ForEach-Object {
+        Get-WinEvent -FilterHashtable @{LogName = 'Application'; ProviderName = 'Application Error'} -MaxEvents 3 -ErrorAction Stop | ForEach-Object {
             Write-Host ("EVENTLOG: " + ($_.Message -replace "`r?`n", " | "))
         }
     } catch {
