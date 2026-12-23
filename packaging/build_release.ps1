@@ -6,6 +6,17 @@
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
+$env:CSL_SYSTEM_CRT_DIR = Join-Path $env:SystemRoot "System32"
+
+function Show-CrashEventLog {
+    try {
+        Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 3 -ErrorAction Stop | ForEach-Object {
+            Write-Host ("EVENTLOG: " + ($_.Message -replace "`r?`n", " | "))
+        }
+    } catch {
+        Write-Host "No Application Error event log entries"
+    }
+}
 
 function Run-Native([string]$Label, [scriptblock]$Block) {
     Write-Host "::group::$Label"
@@ -64,6 +75,7 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
         Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
     }
     if ($code -ne 0) {
+        Show-CrashEventLog
         $detail = ""
         if (Test-Path $OutFile) { $detail = (Get-Content $OutFile -Raw -Encoding UTF8) }
         throw "self-test exit code ${code}: $ExePath :: $detail"
