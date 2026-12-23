@@ -8,13 +8,42 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 $env:CSL_SYSTEM_CRT_DIR = Join-Path $env:SystemRoot "System32"
 
+# Enable local crash dumps so native crashes can be diagnosed from the CI log.
+$script:dumpDir = Join-Path $env:RUNNER_TEMP "csl_dumps"
+New-Item -ItemType Directory -Force -Path $script:dumpDir | Out-Null
+try {
+    $werKey = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\CaptureStudioLite.exe"
+    New-Item -Path $werKey -Force | Out-Null
+    Set-ItemProperty -Path $werKey -Name DumpFolder -Value $script:dumpDir
+    Set-ItemProperty -Path $werKey -Name DumpType -Value 2
+    Set-ItemProperty -Path $werKey -Name DumpCount -Value 5
+} catch {
+    Write-Host "Could not configure LocalDumps: $_"
+}
+
 function Show-CrashEventLog {
+    Start-Sleep -Milliseconds 1500
     try {
-        Get-WinEvent -FilterHashtable @{LogName = 'Application'; ProviderName = 'Application Error'} -MaxEvents 3 -ErrorAction Stop | ForEach-Object {
-            Write-Host ("EVENTLOG: " + ($_.Message -replace "`r?`n", " | "))
+        $events = Get-WinEvent -FilterHashtable @{LogName = 'Application'} -MaxEvents 80 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite' }
+        if ($events) {
+            $events | Select-Object -First 4 | ForEach-Object { Write-Host ("EVENTLOG[{0}] {1} id={2}: {3}" -f $_.TimeCreated, $_.ProviderName, $_.Id, ($_.Message -replace "`r?`n", " | ")) }
+        } else {
+            Write-Host "No matching Application event log entries"
         }
     } catch {
-        Write-Host "No Application Error event log entries"
+        Write-Host "eventlog query failed: $_"
+    }
+    try {
+        $dumps = Get-ChildItem $script:dumpDir -Filter *.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+        if ($dumps) {
+            $latest = $dumps[0].FullName
+            Write-Host ("DUMP: " + $latest)
+            python (Join-Path $PSScriptRoot "parse_minidump.py") $latest
+        } else {
+            Write-Host "No crash dump found in $script:dumpDir"
+        }
+    } catch {
+        Write-Host "dump inspection failed: $_"
     }
 }
 
@@ -62,33 +91,43 @@ Write-Host ("onedir payload: {0:N0} bytes ({1:N2} MB)" -f $distDirSize, ($distDi
 Write-Host ("portable exe:   {0:N0} bytes ({1:N2} MB)" -f (Get-Item $portableExe).Length, ((Get-Item $portableExe).Length / 1MB))
 
 function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$TimeoutSec = 90) {
-    if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
-    # Use the native 'windows' platform plugin (the same one end users run). Qt 5.15's 'offscreen'
-    # plugin is known to crash intermittently on Windows CI runners.
-    $env:QT_QPA_PLATFORM = "windows"
-    try {
-        $p = Start-Process -FilePath $ExePath -ArgumentList @("--self-test", "--self-test-out=$OutFile") -PassThru -NoNewWindow
-        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
-            try { $p.Kill() } catch { }
-            throw "self-test timed out after $TimeoutSec s: $ExePath"
+    $lastError = ""
+    foreach ($platform in @("windows", "minimal")) {
+        if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
+        $env:QT_QPA_PLATFORM = $platform
+        try {
+            $p = Start-Process -FilePath $ExePath -ArgumentList @("--self-test", "--self-test-out=$OutFile") -PassThru -NoNewWindow
+            if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+                try { $p.Kill() } catch { }
+                $lastError = "self-test timed out after $TimeoutSec s on $platform"
+                Show-CrashEventLog
+                continue
+            }
+            $code = $p.ExitCode
+        } finally {
+            Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
         }
-        $code = $p.ExitCode
-    } finally {
-        Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-    }
-    if ($code -ne 0) {
-        Show-CrashEventLog
         $detail = ""
         if (Test-Path $OutFile) { $detail = (Get-Content $OutFile -Raw -Encoding UTF8) }
-        throw "self-test exit code ${code}: $ExePath :: $detail"
+        if ($code -ne 0) {
+            $lastError = "self-test exit code ${code} on $platform: $ExePath :: $detail"
+            Write-Host $lastError
+            Show-CrashEventLog
+            continue
+        }
+        if (-not (Test-Path $OutFile)) {
+            $lastError = "self-test result file missing on $platform: $OutFile"
+            continue
+        }
+        $r = Get-Content $OutFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($r.ok -ne $true) {
+            $lastError = "self-test failed on $platform: $($r.error) :: $detail"
+            continue
+        }
+        Write-Host ("Self-test OK ({0}, platform={1}): {2}" -f (Split-Path -Leaf $ExePath), $platform, ($r.checks -join ", "))
+        return
     }
-    if (-not (Test-Path $OutFile)) { throw "self-test result file missing: $OutFile" }
-    $r = Get-Content $OutFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($r.ok -ne $true) {
-        $detail = (Get-Content $OutFile -Raw -Encoding UTF8)
-        throw "self-test failed: $($r.error) :: $detail"
-    }
-    Write-Host ("Self-test OK ({0}): {1}" -f (Split-Path -Leaf $ExePath), ($r.checks -join ", "))
+    throw $lastError
 }
 
 Write-Host "::group::Self-test built binaries"

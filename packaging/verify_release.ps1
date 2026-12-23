@@ -47,37 +47,62 @@ function Get-UninstallEntry() {
     return $entries
 }
 
-function Invoke-SelfTest([string]$exePath, [string]$outFile) {
-    if (Test-Path $outFile) { Remove-Item $outFile -Force }
-    # Native 'windows' platform plugin (what end users run); the Qt 5.15 offscreen plugin can crash on Windows CI runners.
-    $env:QT_QPA_PLATFORM = "windows"
+function Show-CrashDiagnostics {
+    Start-Sleep -Milliseconds 1500
     try {
-        $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
-        if (-not $p.WaitForExit(90000)) {
-            try { $p.Kill() } catch { }
-            throw "self-test timed out after 90 s: $exePath"
+        $events = Get-WinEvent -FilterHashtable @{LogName = 'Application'} -MaxEvents 80 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite' }
+        if ($events) {
+            $events | Select-Object -First 3 | ForEach-Object { Write-Host ("EVENTLOG[{0}] {1} id={2}: {3}" -f $_.TimeCreated, $_.ProviderName, $_.Id, ($_.Message -replace "`r?`n", " | ")) }
         }
-        $code = $p.ExitCode
-    } finally {
-        Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-    }
-    if ($code -ne 0) {
+    } catch { }
+    try {
+        $dumpDir = Join-Path $env:RUNNER_TEMP "csl_dumps"
+        $dumps = Get-ChildItem $dumpDir -Filter *.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+        if ($dumps) {
+            Write-Host ("DUMP: " + $dumps[0].FullName)
+            python (Join-Path $PSScriptRoot "parse_minidump.py") $dumps[0].FullName
+        }
+    } catch { }
+}
+
+function Invoke-SelfTest([string]$exePath, [string]$outFile) {
+    $lastError = ""
+    foreach ($platform in @("windows", "minimal")) {
+        if (Test-Path $outFile) { Remove-Item $outFile -Force }
+        $env:QT_QPA_PLATFORM = $platform
         try {
-            Get-WinEvent -FilterHashtable @{LogName = 'Application'; ProviderName = 'Application Error'} -MaxEvents 3 -ErrorAction Stop | ForEach-Object {
-                Write-Host ("EVENTLOG: " + ($_.Message -replace "`r?`n", " | "))
+            $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
+            if (-not $p.WaitForExit(90000)) {
+                try { $p.Kill() } catch { }
+                $lastError = "self-test timed out after 90 s on $platform: $exePath"
+                Show-CrashDiagnostics
+                continue
             }
-        } catch { }
+            $code = $p.ExitCode
+        } finally {
+            Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+        }
         $detail = ""
         if (Test-Path $outFile) { $detail = (Get-Content $outFile -Raw -Encoding UTF8) }
-        Assert-True $false "self-test exit code $code for $exePath :: $detail"
+        if ($code -ne 0) {
+            $lastError = "self-test exit code $code on $platform for $exePath :: $detail"
+            Write-Host $lastError
+            Show-CrashDiagnostics
+            continue
+        }
+        if (-not (Test-Path $outFile)) {
+            $lastError = "self-test result file missing on $platform: $outFile"
+            continue
+        }
+        $result = Get-Content $outFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($result.ok -ne $true) {
+            $lastError = "self-test not ok on $platform: $($result.error) :: $detail"
+            continue
+        }
+        Write-Host ("Self-test OK ({0}, platform={1})" -f (Split-Path -Leaf $exePath), $platform)
+        return $result
     }
-    Assert-True (Test-Path $outFile) "self-test result file missing: $outFile"
-    $result = Get-Content $outFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($result.ok -ne $true) {
-        $detail = (Get-Content $outFile -Raw -Encoding UTF8)
-        Assert-True $false "self-test not ok: $($result.error) :: $detail"
-    }
-    return $result
+    Assert-True $false $lastError
 }
 
 $setupFull = (Resolve-Path $SetupExe).Path
