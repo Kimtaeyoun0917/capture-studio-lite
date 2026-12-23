@@ -137,11 +137,22 @@ KEEP_QT_PLUGINS = {
     "libqoffscreen.so", "libqxcb.so",
 }
 
+# PyQt5 5.15 wheels bundle an old Visual C++ runtime (14.26, VS2019) under PyQt5/Qt5/bin.
+# Loading that old msvcp140.dll first mixes it with the newer vcruntime140.dll/python311.dll
+# and causes intermittent 0xC0000005 access violations on startup. Drop the PyQt5 copies and
+# ship one consistent, newer set from the build machine's System32 at the archive root instead.
+CRT_DLLS = {
+    "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+    "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll",
+}
+
 
 def should_drop(entry_name: str) -> bool:
     n = entry_name.replace("\\", "/").lower()
     base = n.rsplit("/", 1)[-1]
     if base in DROP_BIN_NAMES:
+        return True
+    if "/pyqt5/" in n and base in CRT_DLLS:
         return True
     if "/qt5/translations/" in n:
         return True
@@ -186,6 +197,16 @@ print(
     f"[capture-studio-lite] spec pruning: pure {_before_pure}->{len(a.pure)}, "
     f"binaries dropped {_dropped_bins}, datas dropped {_dropped_datas}, onefile={ONEFILE}"
 )
+
+# Replace the bundled VC runtime with one consistent newer set from System32 (Windows builds).
+_system_crt_dir = os.environ.get("CSL_SYSTEM_CRT_DIR", "")
+if os.name == "nt" and _system_crt_dir and os.path.isdir(_system_crt_dir):
+    for _crt in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        _src = os.path.join(_system_crt_dir, _crt)
+        if os.path.isfile(_src):
+            a.binaries = [b for b in a.binaries if b[0].replace("\\", "/").lower() != _crt]
+            a.binaries.append((_crt, _src, "BINARY"))
+    print("[capture-studio-lite] system VC runtime added at archive root from " + _system_crt_dir)
 
 pyz = PYZ(a.pure)
 

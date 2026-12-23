@@ -61,6 +61,11 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
         Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
     }
     if ($code -ne 0) {
+        try {
+            Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 3 -ErrorAction Stop | ForEach-Object {
+                Write-Host ("EVENTLOG: " + ($_.Message -replace "`r?`n", " | "))
+            }
+        } catch { }
         $detail = ""
         if (Test-Path $outFile) { $detail = (Get-Content $outFile -Raw -Encoding UTF8) }
         Assert-True $false "self-test exit code $code for $exePath :: $detail"
