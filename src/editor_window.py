@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 
 from PyQt5.QtCore import Qt, QEvent, QPoint, QPointF, QRect, QRectF, QTimer
 from PyQt5.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QFontMetrics,
@@ -16,6 +17,7 @@ from PyQt5.QtGui import (
     QPainterPathStroker,
     QPen,
     QPolygonF,
+    QPixmap,
 )
 from PyQt5.QtWidgets import (
     QCheckBox,
@@ -1000,6 +1002,10 @@ class EditorCanvas(QWidget):
         self.items: List[EditorItem] = []
         self.undo_stack: List[Tuple[QImage, List[EditorItem]]] = []
         self.redo_stack: List[Tuple[QImage, List[EditorItem]]] = []
+        # Rendering caches: reused until the base image or effect items change (cuts idle CPU during repaint).
+        self._effect_cache: Optional[QImage] = None
+        self._effect_cache_sig = None
+        self._checker_brush: Optional[QBrush] = None
         self.on_change = on_change
         self.on_zoom_wheel = on_zoom_wheel
         self.on_status_message = on_status_message
@@ -1066,16 +1072,23 @@ class EditorCanvas(QWidget):
         self.update()
         self.on_change()
 
+    def release_render_cache(self):
+        """Drop cached pixel-effect image (keeps base image and undo history)."""
+        self._effect_cache = None
+        self._effect_cache_sig = None
+
     def push_undo(self):
         snap_items = [it.clone() for it in self.items]
-        self.undo_stack.append((self.base_image.copy(), snap_items))
+        # QImage is implicitly shared and base_image is always replaced as a new object (never mutated in place),
+        # so keep a reference instead of a full deep copy per undo step (large RAM saving on 4K screenshots).
+        self.undo_stack.append((self.base_image, snap_items))
         self.redo_stack.clear()
 
     def undo(self):
         self.close_inline_editor(commit=False)
         if not self.undo_stack:
             return
-        self.redo_stack.append((self.base_image.copy(), [it.clone() for it in self.items]))
+        self.redo_stack.append((self.base_image, [it.clone() for it in self.items]))
         img, items = self.undo_stack.pop()
         self.base_image = img
         self.items = items
@@ -1088,7 +1101,7 @@ class EditorCanvas(QWidget):
         self.close_inline_editor(commit=False)
         if not self.redo_stack:
             return
-        self.undo_stack.append((self.base_image.copy(), [it.clone() for it in self.items]))
+        self.undo_stack.append((self.base_image, [it.clone() for it in self.items]))
         img, items = self.redo_stack.pop()
         self.base_image = img
         self.items = items
@@ -1568,27 +1581,59 @@ class EditorCanvas(QWidget):
 
         tile = 16
         w, h = self.base_image.width(), self.base_image.height()
-        p.fillRect(0, 0, w, h, QColor("#FFFFFF"))
-        gray = QColor("#E2E8F0")
-        for y in range(0, h, tile):
-            for x in range(0, w, tile):
-                if ((x // tile) + (y // tile)) % 2 == 1:
-                    p.fillRect(x, y, min(tile, w - x), min(tile, h - y), gray)
+        if self._checker_brush is None:
+            # Build one 32x32 checkerboard tile and fill once (replaces tens of thousands of fillRect calls per repaint on 4K images).
+            tile_pm = QPixmap(tile * 2, tile * 2)
+            tile_pm.fill(QColor("#FFFFFF"))
+            tp = QPainter(tile_pm)
+            gray_c = QColor("#E2E8F0")
+            tp.fillRect(tile, 0, tile, tile, gray_c)
+            tp.fillRect(0, tile, tile, tile, gray_c)
+            tp.end()
+            self._checker_brush = QBrush(tile_pm)
+        p.fillRect(0, 0, w, h, self._checker_brush)
 
         all_items = list(self.items)
         if self.active_item is not None:
             all_items.append(self.active_item)
 
-        # Apply pixel-level effects (mosaic/blur) to a copy of base_image, then draw vector items directly at native screen resolution!
-        bg = self.base_image.copy()
+        # Pixel-level effects (mosaic/blur) are cached while their items and base image are unchanged; vector-only changes reuse the cache.
+        effect_items = []
         for idx, it in enumerate(all_items):
             if self.editing_text_idx is not None and idx == self.editing_text_idx:
                 continue
-            if it.kind == "mosaic":
-                bg = apply_mosaic(bg, it.rect.normalized().toRect(), it.strength, shape=it.shape)
-            elif it.kind == "blur":
-                bg = apply_blur(bg, it.rect.normalized().toRect(), it.strength, shape=it.shape)
-        p.drawImage(0, 0, bg)
+            if it.kind in ("mosaic", "blur"):
+                effect_items.append(it)
+        if not effect_items:
+            p.drawImage(0, 0, self.base_image)
+        else:
+            sig = (
+                self.base_image.cacheKey(),
+                tuple(
+                    (
+                        it.kind,
+                        round(it.rect.x(), 2),
+                        round(it.rect.y(), 2),
+                        round(it.rect.width(), 2),
+                        round(it.rect.height(), 2),
+                        it.strength,
+                        it.shape,
+                    )
+                    for it in effect_items
+                ),
+            )
+            if self._effect_cache is not None and self._effect_cache_sig == sig:
+                bg = self._effect_cache
+            else:
+                bg = self.base_image.copy()
+                for it in effect_items:
+                    if it.kind == "mosaic":
+                        bg = apply_mosaic(bg, it.rect.normalized().toRect(), it.strength, shape=it.shape)
+                    else:
+                        bg = apply_blur(bg, it.rect.normalized().toRect(), it.strength, shape=it.shape)
+                self._effect_cache = bg
+                self._effect_cache_sig = sig
+            p.drawImage(0, 0, bg)
 
         for idx, it in enumerate(all_items):
             if self.editing_text_idx is not None and idx == self.editing_text_idx:

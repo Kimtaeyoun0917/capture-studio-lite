@@ -1,0 +1,239 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for Capture Studio Lite (optimised v1.1.0+).
+
+Build modes (set env CSL_ONEFILE=1 for the portable single-file EXE):
+  onedir (installer payload, fast start - no _MEI extraction on every launch):
+      pyinstaller --noconfirm --clean --distpath dist packaging/CaptureStudioLite.spec
+  onefile (portable EXE):
+      CSL_ONEFILE=1 pyinstaller --noconfirm --clean --distpath dist_portable packaging/CaptureStudioLite.spec
+
+Only QtCore/QtGui/QtWidgets are imported by the app. Unused PyQt5 modules,
+stdlib modules, Qt DLLs/plugins/translations and Pillow extensions are
+excluded/pruned to shrink both artifacts and cut memory and start-up time.
+UPX stays off (avoids decompression delay and antivirus false positives).
+"""
+
+import os
+import sys
+
+ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+SRC = os.path.join(ROOT, "src")
+ICON = os.path.join(ROOT, "installer", "capture_studio.ico")
+ONEFILE = os.environ.get("CSL_ONEFILE") == "1"
+
+# --- unused PyQt5 modules (app imports only QtCore, QtGui, QtWidgets) ---
+QT_EXCLUDES = [
+    "PyQt5.QtBluetooth",
+    "PyQt5.QtDBus",
+    "PyQt5.QtDesigner",
+    "PyQt5.QtHelp",
+    "PyQt5.QtLocation",
+    "PyQt5.QtMultimedia",
+    "PyQt5.QtMultimediaWidgets",
+    "PyQt5.QtNetwork",
+    "PyQt5.QtNfc",
+    "PyQt5.QtOpenGL",
+    "PyQt5.QtPositioning",
+    "PyQt5.QtPrintSupport",
+    "PyQt5.QtQml",
+    "PyQt5.QtQuick",
+    "PyQt5.QtQuick3D",
+    "PyQt5.QtQuickWidgets",
+    "PyQt5.QtRemoteObjects",
+    "PyQt5.QtSensors",
+    "PyQt5.QtSerialPort",
+    "PyQt5.QtSql",
+    "PyQt5.QtSvg",
+    "PyQt5.QtTest",
+    "PyQt5.QtTextToSpeech",
+    "PyQt5.QtWebChannel",
+    "PyQt5.QtWebEngine",
+    "PyQt5.QtWebEngineCore",
+    "PyQt5.QtWebEngineWidgets",
+    "PyQt5.QtWebSockets",
+    "PyQt5.QtWinExtras",
+    "PyQt5.QtX11Extras",
+    "PyQt5.QtXml",
+    "PyQt5.QtXmlPatterns",
+]
+
+# --- unused Python standard library modules ---
+STDLIB_EXCLUDES = [
+    "unittest", "pydoc", "pydoc_data", "tkinter", "_tkinter", "turtle", "turtledemo",
+    "email", "http", "urllib", "xml", "xmlrpc", "ftplib", "netrc", "ipaddress",
+    "ssl", "_ssl", "socket", "_socket", "select", "selectors", "hashlib", "_hashlib",
+    "bz2", "_bz2", "lzma", "_lzma", "gzip", "tarfile", "zipfile", "shutil",
+    "subprocess", "signal", "statistics", "fractions", "decimal", "_decimal",
+    "unicodedata", "csv", "calendar", "bisect", "colorsys", "getopt", "getpass",
+    "gettext", "mimetypes", "nturl2path", "numbers", "pprint", "py_compile",
+    "quopri", "random", "shlex", "stringprep", "tracemalloc", "argparse",
+    "asyncio", "concurrent", "multiprocessing", "webbrowser", "socketserver",
+    "imaplib", "poplib", "smtplib", "telnetlib", "wsgiref", "curses", "dbm",
+    "doctest", "ensurepip", "idlelib", "lib2to3", "pdb", "profile", "pstats",
+    "shelve", "venv", "wave", "xdrlib", "zoneinfo",
+]
+
+# --- Pillow: only the GaussianBlur path (Image + ImageFilter + _imaging) is needed ---
+KEEP_PIL = {
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageFilter",
+    "PIL.ImageMode",
+    "PIL.ImageColor",
+    "PIL.ImageFile",
+    "PIL.ImagePalette",
+    "PIL.ImageOps",
+    "PIL.ImageChops",
+    "PIL.ImageSequence",
+    "PIL.ImageTransform",
+    "PIL.ExifTags",
+    "PIL.TiffTags",
+    "PIL._binary",
+    "PIL._deprecate",
+    "PIL._imaging",
+    "PIL._util",
+    "PIL._typing",
+    "PIL._version",
+    "PIL.features",
+}
+
+PIL_PLUGIN_EXCLUDES = [
+    "PIL.AvifImagePlugin", "PIL.BlpImagePlugin", "PIL.BmpImagePlugin", "PIL.BufrStubImagePlugin",
+    "PIL.CurImagePlugin", "PIL.DcxImagePlugin", "PIL.DdsImagePlugin", "PIL.EpsImagePlugin",
+    "PIL.FitsImagePlugin", "PIL.FliImagePlugin", "PIL.FpxImagePlugin", "PIL.FtexImagePlugin",
+    "PIL.GbrImagePlugin", "PIL.GifImagePlugin", "PIL.GimpGradientFile", "PIL.GimpPaletteFile",
+    "PIL.GribStubImagePlugin", "PIL.Hdf5StubImagePlugin", "PIL.IcnsImagePlugin", "PIL.IcoImagePlugin",
+    "PIL.ImImagePlugin", "PIL.ImtImagePlugin", "PIL.IptcImagePlugin", "PIL.Jpeg2KImagePlugin",
+    "PIL.JpegImagePlugin", "PIL.JpegPresets", "PIL.McIdasImagePlugin", "PIL.MicImagePlugin",
+    "PIL.MpegImagePlugin", "PIL.MpoImagePlugin", "PIL.MspImagePlugin", "PIL.PaletteFile",
+    "PIL.PalmImagePlugin", "PIL.PcdImagePlugin", "PIL.PcxImagePlugin", "PIL.PdfImagePlugin",
+    "PIL.PdfParser", "PIL.PixarImagePlugin", "PIL.PngImagePlugin", "PIL.PpmImagePlugin",
+    "PIL.PsdImagePlugin", "PIL.QoiImagePlugin", "PIL.SgiImagePlugin", "PIL.SpiderImagePlugin",
+    "PIL.SunImagePlugin", "PIL.TgaImagePlugin", "PIL.TiffImagePlugin", "PIL.WebPImagePlugin",
+    "PIL.WmfImagePlugin", "PIL.XVThumbImagePlugin", "PIL.XbmImagePlugin", "PIL.XpmImagePlugin",
+    "PIL.ImageTk", "PIL.ImageQt", "PIL.ImageShow", "PIL.ImageCms", "PIL.ImageWin",
+]
+
+# --- DLLs / plugins / translations never loaded by this app ---
+DROP_BIN_NAMES = {
+    "opengl32sw.dll", "d3dcompiler_47.dll", "libegl.dll", "libglesv2.dll",
+    "qt5quick.dll", "qt5quickwidgets.dll", "qt5qml.dll", "qt5qmlmodels.dll",
+    "qt5network.dll", "qt5dbus.dll", "qt5svg.dll", "qt5websockets.dll",
+    "qt5webchannel.dll", "qt5xml.dll", "qt5printsupport.dll", "qt5sql.dll",
+    "qt5test.dll", "qt5multimedia.dll", "qt5opengl.dll",
+    "libcrypto-3.dll", "libssl-3.dll", "libcrypto-3-x64.dll", "libssl-3-x64.dll",
+    "_ssl.pyd", "_hashlib.pyd", "_socket.pyd", "select.pyd", "pyexpat.pyd",
+    "_elementtree.pyd", "_decimal.pyd", "_bz2.pyd", "_lzma.pyd", "unicodedata.pyd",
+    "_avif.cp311-win_amd64.pyd", "_webp.cp311-win_amd64.pyd",
+    "_imagingcms.cp311-win_amd64.pyd", "_imagingtk.cp311-win_amd64.pyd",
+}
+KEEP_QT_PLUGINS = {
+    # Windows release set
+    "qwindows.dll", "qoffscreen.dll", "qwindowsvistastyle.dll",
+    "qico.dll", "qjpeg.dll", "qwebp.dll", "qgif.dll",
+    # Linux equivalents (only used for local smoke builds; absent on Windows)
+    "libqoffscreen.so", "libqxcb.so",
+}
+
+
+def should_drop(entry_name: str) -> bool:
+    n = entry_name.replace("\\", "/").lower()
+    base = n.rsplit("/", 1)[-1]
+    if base in DROP_BIN_NAMES:
+        return True
+    if "/qt5/translations/" in n:
+        return True
+    if "/qt5/plugins/" in n:
+        if base.startswith("libq") and base.endswith(".so"):
+            return base not in KEEP_QT_PLUGINS
+        return base not in KEEP_QT_PLUGINS
+    if n.startswith("pil/"):
+        # Keep only the _imaging extension used by ImageFilter.GaussianBlur.
+        if base.startswith("_") and not (base == "_imaging" or base.startswith("_imaging.")):
+            return True
+    return False
+
+
+a = Analysis(
+    [os.path.join(SRC, "main.py")],
+    pathex=[SRC],
+    binaries=[],
+    datas=[],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=QT_EXCLUDES + STDLIB_EXCLUDES + PIL_PLUGIN_EXCLUDES,
+    noarchive=False,
+    optimize=0,
+)
+
+# Drop unused PIL pure modules collected by PyInstaller's PIL hook.
+_before_pure = len(a.pure)
+a.pure = [m for m in a.pure if (not m[0].startswith("PIL")) or (m[0] in KEEP_PIL)]
+
+# Drop unused Qt DLLs/plugins/translations and Pillow extensions from binaries/datas.
+_before_bins = len(a.binaries)
+a.binaries = [b for b in a.binaries if not should_drop(b[0])]
+_dropped_bins = _before_bins - len(a.binaries)
+_before_datas = len(a.datas)
+a.datas = [d for d in a.datas if not should_drop(d[0])]
+_dropped_datas = _before_datas - len(a.datas)
+
+print(
+    f"[capture-studio-lite] spec pruning: pure {_before_pure}->{len(a.pure)}, "
+    f"binaries dropped {_dropped_bins}, datas dropped {_dropped_datas}, onefile={ONEFILE}"
+)
+
+pyz = PYZ(a.pure)
+
+if ONEFILE:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name="CaptureStudioLite",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=ICON if sys.platform.startswith("win") else None,
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="CaptureStudioLite",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=ICON if sys.platform.startswith("win") else None,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="CaptureStudioLite",
+    )
