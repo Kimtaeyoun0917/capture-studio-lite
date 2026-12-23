@@ -73,6 +73,11 @@ def _pump(app, rounds: int = 40) -> None:
         time.sleep(0.003)
 
 
+def _progress(out_path, step: str) -> None:
+    """Persist the current step before continuing so a native crash still leaves a marker."""
+    _write_result(out_path, {"ok": False, "progress": step})
+
+
 def run_self_test(main_mod, out_path=None) -> int:
     checks = []
     base_tmp = os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp"
@@ -80,11 +85,14 @@ def run_self_test(main_mod, out_path=None) -> int:
     os.makedirs(tmp, exist_ok=True)
     win = None
     try:
+        _progress(out_path, "start")
         from PyQt5.QtCore import QRect, QRectF
         from PyQt5.QtGui import QColor, QImage, QPainter
         from PyQt5.QtWidgets import QApplication
 
+        _progress(out_path, "creating_qapplication")
         app = QApplication.instance() or QApplication([])
+        _progress(out_path, "qapplication_ready:" + app.platformName())
         checks.append("qt_app_offscreen:" + app.platformName())
 
         # 1) Lazy import contract: heavy modules must not load before they are needed.
@@ -96,7 +104,9 @@ def run_self_test(main_mod, out_path=None) -> int:
         _patch_storage_paths(storage_mod, tmp)
         main_mod.CAPTURES_DIR = storage_mod.CAPTURES_DIR
 
+        _progress(out_path, "creating_mainwindow")
         win = main_mod.MainWindow()
+        _progress(out_path, "mainwindow_ready")
         still_early = [m for m in ("result_editor", "manual_dialog", "capture_overlay") if m in sys.modules]
         assert not still_early, f"heavy modules imported during MainWindow init: {still_early}"
         assert "PIL" not in sys.modules, "PIL was imported at startup"
@@ -125,9 +135,12 @@ def run_self_test(main_mod, out_path=None) -> int:
         checks.append("storage_roundtrip")
 
         # 3) Editor (lazy imported on first capture): shared image buffers + shared undo references.
+        _progress(out_path, "creating_editor")
         ed = win._ensure_editor()
         assert "result_editor" in sys.modules
+        _progress(out_path, "editor_created")
         ed.load_image(img, cid, path)
+        _progress(out_path, "editor_image_loaded")
         assert ed.canvas.base_image.width() == 320 and ed.canvas.base_image.height() == 200
         assert ed.canvas.base_image is ed._orig_image, "original/base image do not share one buffer"
         ed.canvas.push_undo()
@@ -161,6 +174,7 @@ def run_self_test(main_mod, out_path=None) -> int:
         checks.append("pillow_blur_integration")
 
         # 5) Paint pass: effect cache is built once and reused; checkerboard pattern renders.
+        _progress(out_path, "paint_test")
         canvas = ed.canvas
         canvas.items.append(ew.EditorItem(kind="mosaic", rect=QRectF(60, 50, 90, 70), strength=12))
         canvas.release_render_cache()
@@ -173,6 +187,7 @@ def run_self_test(main_mod, out_path=None) -> int:
         checks.append("paint_effect_cache")
 
         # 6) Recent thumbnails: lazy/chunked while visible, freed when hidden, rebuilt on show.
+        _progress(out_path, "thumbnail_test")
         _pump(app)
         assert ed.recent_list.count() == 1, f"expected 1 thumbnail, got {ed.recent_list.count()}"
         assert not ed._recent_dirty
@@ -186,6 +201,7 @@ def run_self_test(main_mod, out_path=None) -> int:
         checks.append("ondemand_thumbnails")
 
         # 7) Embedded backup payload (exported setup EXE format) + installer CLI.
+        _progress(out_path, "backup_test")
         payload = {
             "version": 2,
             "settings": {
