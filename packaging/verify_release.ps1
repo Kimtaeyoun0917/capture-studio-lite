@@ -76,11 +76,10 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
         $env:QT_QPA_PLATFORM = $platform
         try {
             $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
-            if (-not $p.WaitForExit(90000)) {
+            if (-not $p.WaitForExit(45000)) {
                 try { $p.Kill() } catch { }
-                $lastError = "self-test timed out after 90 s on ${platform} (attempt $attempt): $exePath"
                 Show-CrashDiagnostics
-                continue
+                Assert-True $false "self-test timed out after 45 s on $platform (attempt $attempt): $exePath"
             }
             $code = $p.ExitCode
         } finally {
