@@ -124,8 +124,18 @@ $json = $payload | ConvertTo-Json -Depth 6 -Compress
 $startTag = "\n###CAPTURESTUDIOLITE_BACKUP_START###"
 $endTag = "###CAPTURESTUDIOLITE_BACKUP_END###"
 $allBytes = [System.IO.File]::ReadAllBytes($setupFull)
-$appended = [byte[]]($allBytes + [System.Text.Encoding]::ASCII.GetBytes($startTag) + [System.Text.Encoding]::UTF8.GetBytes($json) + [System.Text.Encoding]::ASCII.GetBytes($endTag))
-[System.IO.File]::WriteAllBytes($backupSetup, $appended)
+$fs = [System.IO.File]::Open($backupSetup, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+try {
+    $fs.Write($allBytes, 0, $allBytes.Length)
+    $tagBytes = [System.Text.Encoding]::ASCII.GetBytes($startTag)
+    $fs.Write($tagBytes, 0, $tagBytes.Length)
+    $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $fs.Write($jsonBytes, 0, $jsonBytes.Length)
+    $endBytes = [System.Text.Encoding]::ASCII.GetBytes($endTag)
+    $fs.Write($endBytes, 0, $endBytes.Length)
+} finally {
+    $fs.Close()
+}
 
 $dirB = Join-Path $env:RUNNER_TEMP "csl_verify_backup"
 if (Test-Path $dirB) { Remove-Item -Recurse -Force $dirB }

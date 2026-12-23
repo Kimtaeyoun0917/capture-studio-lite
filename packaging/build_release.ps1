@@ -63,7 +63,7 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
     } finally {
         Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
     }
-    if ($code -ne 0) { throw "self-test exit code $code: $ExePath" }
+    if ($code -ne 0) { throw "self-test exit code ${code}: $ExePath" }
     if (-not (Test-Path $OutFile)) { throw "self-test result file missing: $OutFile" }
     $r = Get-Content $OutFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($r.ok -ne $true) { throw "self-test failed: $($r.error)" }
