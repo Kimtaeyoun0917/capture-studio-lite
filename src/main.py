@@ -980,6 +980,10 @@ def main():
             try:
                 with open(out_path, "w", encoding="utf-8") as f:
                     json.dump({"ok": False, "progress": "main_entered"}, f)
+                import faulthandler
+
+                _trace_fh = open(out_path + ".trace", "w", encoding="utf-8")
+                faulthandler.enable(file=_trace_fh, all_threads=True)
             except Exception:
                 pass
         from selftest import run_self_test
