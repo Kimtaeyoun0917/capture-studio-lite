@@ -11,14 +11,22 @@ function Assert-True($condition, [string]$message) {
 
 function Invoke-SilentInstall([string]$exe, [string]$dir) {
     $argList = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=`"$dir`"")
-    $p = Start-Process -FilePath $exe -ArgumentList $argList -Wait -PassThru
+    $p = Start-Process -FilePath $exe -ArgumentList $argList -PassThru
+    if (-not $p.WaitForExit(240000)) {
+        try { $p.Kill() } catch { }
+        throw "installer timed out after 240 s: $exe"
+    }
     return $p.ExitCode
 }
 
 function Invoke-SilentUninstall([string]$dir) {
     $uninst = Join-Path $dir "unins000.exe"
     if (Test-Path $uninst) {
-        $p = Start-Process -FilePath $uninst -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+        $p = Start-Process -FilePath $uninst -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -PassThru
+        if (-not $p.WaitForExit(120000)) {
+            try { $p.Kill() } catch { }
+            throw "uninstaller timed out after 120 s: $uninst"
+        }
         Assert-True ($p.ExitCode -eq 0) "uninstaller exit code $($p.ExitCode)"
         for ($i = 0; $i -lt 30 -and (Test-Path $dir); $i++) { Start-Sleep -Milliseconds 500 }
     }
@@ -43,7 +51,11 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
     if (Test-Path $outFile) { Remove-Item $outFile -Force }
     $env:QT_QPA_PLATFORM = "offscreen"
     try {
-        $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -Wait -PassThru -NoNewWindow
+        $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
+        if (-not $p.WaitForExit(90000)) {
+            try { $p.Kill() } catch { }
+            throw "self-test timed out after 90 s: $exePath"
+        }
         $code = $p.ExitCode
     } finally {
         Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
