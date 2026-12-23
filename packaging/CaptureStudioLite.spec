@@ -152,7 +152,7 @@ def should_drop(entry_name: str) -> bool:
     base = n.rsplit("/", 1)[-1]
     if base in DROP_BIN_NAMES:
         return True
-    if "/pyqt5/" in n and base in CRT_DLLS:
+    if "pyqt5/" in n and base in CRT_DLLS:
         return True
     if "/qt5/translations/" in n:
         return True
