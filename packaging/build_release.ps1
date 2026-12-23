@@ -64,9 +64,13 @@ Run-Native "Install dependencies" {
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 # 2) Build the app as onedir (installer payload: instant start, no _MEI extraction)
+python packaging\qt_probe.py
+Write-Host "Qt probe (before builds) exit=$LASTEXITCODE"
 Run-Native "Build CaptureStudioLite (onedir, optimized)" {
     python -m PyInstaller --noconfirm --clean --distpath dist --workpath build/onedir packaging\CaptureStudioLite.spec
 }
+python packaging\qt_probe.py
+Write-Host "Qt probe (after onedir build) exit=$LASTEXITCODE"
 
 # 3) Build the portable onefile EXE
 Write-Host "::group::Build CaptureStudioLite.exe (onefile portable, optimized)"
