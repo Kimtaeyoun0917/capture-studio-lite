@@ -110,18 +110,18 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
         $detail = ""
         if (Test-Path $OutFile) { $detail = (Get-Content $OutFile -Raw -Encoding UTF8) }
         if ($code -ne 0) {
-            $lastError = "self-test exit code ${code} on $platform: $ExePath :: $detail"
+            $lastError = "self-test exit code ${code} on ${platform}: $ExePath :: $detail"
             Write-Host $lastError
             Show-CrashEventLog
             continue
         }
         if (-not (Test-Path $OutFile)) {
-            $lastError = "self-test result file missing on $platform: $OutFile"
+            $lastError = "self-test result file missing on ${platform}: $OutFile"
             continue
         }
         $r = Get-Content $OutFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($r.ok -ne $true) {
-            $lastError = "self-test failed on $platform: $($r.error) :: $detail"
+            $lastError = "self-test failed on ${platform}: $($r.error) :: $detail"
             continue
         }
         Write-Host ("Self-test OK ({0}, platform={1}): {2}" -f (Split-Path -Leaf $ExePath), $platform, ($r.checks -join ", "))
