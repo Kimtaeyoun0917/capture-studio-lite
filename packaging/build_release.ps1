@@ -94,7 +94,7 @@ $distDirSize = (Get-ChildItem $onedirDir -Recurse -File | Measure-Object Length 
 Write-Host ("onedir payload: {0:N0} bytes ({1:N2} MB)" -f $distDirSize, ($distDirSize / 1MB))
 Write-Host ("portable exe:   {0:N0} bytes ({1:N2} MB)" -f (Get-Item $portableExe).Length, ((Get-Item $portableExe).Length / 1MB))
 
-function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$TimeoutSec = 90) {
+function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$TimeoutSec = 45) {
     $lastError = ""
     # Qt 5.15's QApplication constructor intermittently dies with 0xC0000005 in the headless
     # CI session (seen on every platform plugin and also with the unmodified v1.0.0 build).
@@ -107,9 +107,8 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
             $p = Start-Process -FilePath $ExePath -ArgumentList @("--self-test", "--self-test-out=$OutFile") -PassThru -NoNewWindow
             if (-not $p.WaitForExit($TimeoutSec * 1000)) {
                 try { $p.Kill() } catch { }
-                $lastError = "self-test timed out after $TimeoutSec s on ${platform} (attempt $attempt)"
                 Show-CrashEventLog
-                continue
+                throw "self-test timed out after $TimeoutSec s on ${platform} (attempt $attempt): $ExePath"
             }
             $code = $p.ExitCode
         } finally {

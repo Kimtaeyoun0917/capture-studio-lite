@@ -167,45 +167,91 @@ def should_drop(entry_name: str) -> bool:
     return False
 
 
-# --- Guard against PyInstaller's QtLibraryInfo occasionally resolving a wrong Qt prefix ---
-# On some CI runs the isolated probe subprocess reports <python>/plugins instead of
-# <site-packages>/PyQt5/Qt5/plugins (PyQt5 could not embed its qt.conf there), which makes
-# PyInstaller's Qt hooks fail with "Qt plugin directory ... does not exist!". Validate the
-# reported location against the actual PyQt5 package and patch it if needed.
+# --- Guard against PyInstaller's QtLibraryInfo occasionally failing / resolving a wrong Qt prefix ---
+# On some CI runs the isolated probe subprocess cannot import PyQt5.QtCore or reports
+# <python>/plugins instead of <site-packages>/PyQt5/Qt5/plugins, which makes PyInstaller's
+# Qt hooks fail ("Qt plugin directory ... does not exist!") or silently skip PyQt5's
+# hiddenimports (pkgutil, PyQt5.sip). Validate the Qt info against the actual PyQt5 package
+# and rebuild it from a plain probe subprocess if needed.
 def _ensure_qt_locations():
     try:
         import importlib.util
+        import json as _json
         import pathlib
+        import subprocess as _sp
         from PyInstaller.utils.hooks import qt as _pqt
 
         info = _pqt.get_qt_library_info("PyQt5")
-        loc = getattr(info, "location", None)
-        if not loc:
-            return
         spec = importlib.util.find_spec("PyQt5")
         if not spec or not spec.submodule_search_locations:
             return
-        pkg_dirs = list(spec.submodule_search_locations)
+        pkg_dir = None
         qt5 = None
-        for pkg_dir in pkg_dirs:
-            cand = os.path.join(pkg_dir, "Qt5")
+        for cand_pkg in list(spec.submodule_search_locations):
+            cand = os.path.join(cand_pkg, "Qt5")
             if os.path.isdir(os.path.join(cand, "plugins")):
+                pkg_dir = cand_pkg
                 qt5 = cand
                 break
         if not qt5:
             return
-        if os.path.isdir(str(loc.get("PluginsPath", ""))) and os.path.isdir(str(loc.get("TranslationsPath", ""))):
+        try:
+            cur_loc = getattr(info, "location", None)
+        except Exception:
+            cur_loc = None
+        cur_ver = getattr(info, "version", None)
+        cur_ok = (
+            isinstance(cur_loc, dict)
+            and os.path.isdir(str(cur_loc.get("PluginsPath", "")))
+            and os.path.isdir(str(cur_loc.get("TranslationsPath", "")))
+            and cur_ver is not None
+        )
+        if cur_ok:
             return
-        loc["PrefixPath"] = qt5
-        loc["BinariesPath"] = os.path.join(qt5, "bin")
-        loc["LibrariesPath"] = os.path.join(qt5, "lib")
-        loc["PluginsPath"] = os.path.join(qt5, "plugins")
-        loc["TranslationsPath"] = os.path.join(qt5, "translations")
-        loc["DataPath"] = qt5
-        loc["HeadersPath"] = os.path.join(qt5, "include")
-        info.qt_lib_dir = pathlib.Path(loc["BinariesPath"])
+        probe = (
+            "import json\n"
+            "from PyQt5.QtCore import QLibraryInfo as Q\n"
+            "names = ['PrefixPath','DocumentationPath','HeadersPath','LibrariesPath','BinariesPath',"
+            "'PluginsPath','ImportsPath','Qml2ImportsPath','ArchDataPath','DataPath','TranslationsPath',"
+            "'ExamplesPath','TestsPath','SettingsPath']\n"
+            "loc = {}\n"
+            "for n in names:\n"
+            "    try:\n"
+            "        loc[n] = Q.location(getattr(Q, n))\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "print(json.dumps({'version': Q.version().segments(), 'location': loc}))\n"
+        )
+        probed = None
+        try:
+            res = _sp.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=60)
+            if res.returncode == 0 and res.stdout.strip():
+                probed = _json.loads(res.stdout.strip().splitlines()[-1])
+        except Exception:
+            probed = None
+        if probed and probed.get("version"):
+            version = probed["version"]
+            loc = dict(probed.get("location") or {})
+        else:
+            version = [5, 15, 2]
+            loc = {}
+        if not os.path.isdir(str(loc.get("PluginsPath", ""))):
+            loc.update({
+                "PrefixPath": qt5,
+                "BinariesPath": os.path.join(qt5, "bin"),
+                "LibrariesPath": os.path.join(qt5, "lib"),
+                "PluginsPath": os.path.join(qt5, "plugins"),
+                "TranslationsPath": os.path.join(qt5, "translations"),
+                "DataPath": qt5,
+                "LibraryExecutablesPath": os.path.join(qt5, "bin"),
+            })
+        info.version = version
+        info.is_debug_build = False
+        info.location = loc
+        info.package_location = pathlib.Path(pkg_dir).resolve()
         info.qt_inside_package = True
-        print("[capture-studio-lite] patched QtLibraryInfo location -> " + qt5)
+        info.qt_lib_dir = pathlib.Path(qt5, "bin").resolve()
+        print("[capture-studio-lite] patched QtLibraryInfo: version=%s plugins=%s" % (version, loc.get("PluginsPath")))
     except Exception as _e:  # never let diagnostics break the build
         print("[capture-studio-lite] QtLibraryInfo check skipped: %r" % (_e,))
 
