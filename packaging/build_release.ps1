@@ -14,9 +14,9 @@ New-Item -ItemType Directory -Force -Path $script:dumpDir | Out-Null
 try {
     $werKey = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\CaptureStudioLite.exe"
     New-Item -Path $werKey -Force | Out-Null
-    Set-ItemProperty -Path $werKey -Name DumpFolder -Value $script:dumpDir
-    Set-ItemProperty -Path $werKey -Name DumpType -Value 2
-    Set-ItemProperty -Path $werKey -Name DumpCount -Value 5
+    Set-ItemProperty -Path $werKey -Name DumpFolder -Value $script:dumpDir -Type ExpandString
+    Set-ItemProperty -Path $werKey -Name DumpType -Value 2 -Type DWord
+    Set-ItemProperty -Path $werKey -Name DumpCount -Value 5 -Type DWord
 } catch {
     Write-Host "Could not configure LocalDumps: $_"
 }
@@ -96,14 +96,18 @@ Write-Host ("portable exe:   {0:N0} bytes ({1:N2} MB)" -f (Get-Item $portableExe
 
 function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$TimeoutSec = 90) {
     $lastError = ""
-    foreach ($platform in @("windows", "minimal")) {
+    # Qt 5.15's QApplication constructor intermittently dies with 0xC0000005 in the headless
+    # CI session (seen on every platform plugin and also with the unmodified v1.0.0 build).
+    # Each attempt is a fresh process; the crash happens before any application code runs.
+    foreach ($attempt in 1..6) {
+        $platform = if ($attempt % 2) { "windows" } else { "minimal" }
         if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
         $env:QT_QPA_PLATFORM = $platform
         try {
             $p = Start-Process -FilePath $ExePath -ArgumentList @("--self-test", "--self-test-out=$OutFile") -PassThru -NoNewWindow
             if (-not $p.WaitForExit($TimeoutSec * 1000)) {
                 try { $p.Kill() } catch { }
-                $lastError = "self-test timed out after $TimeoutSec s on $platform"
+                $lastError = "self-test timed out after $TimeoutSec s on ${platform} (attempt $attempt)"
                 Show-CrashEventLog
                 continue
             }
@@ -114,27 +118,59 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
         $detail = ""
         if (Test-Path $OutFile) { $detail = (Get-Content $OutFile -Raw -Encoding UTF8) }
         if ($code -ne 0) {
-            $lastError = "self-test exit code ${code} on ${platform}: $ExePath :: $detail"
+            $lastError = "self-test exit code ${code} on ${platform} (attempt $attempt): $ExePath :: $detail"
             Write-Host $lastError
-            Show-CrashEventLog
+            if (Test-Path ($OutFile + ".trace")) { Write-Host ("TRACE: " + (Get-Content ($OutFile + ".trace") -Raw -Encoding UTF8)) }
+            if ($attempt -le 2) { Show-CrashEventLog }
             continue
         }
         if (-not (Test-Path $OutFile)) {
-            $lastError = "self-test result file missing on ${platform}: $OutFile"
+            $lastError = "self-test result file missing on ${platform} (attempt $attempt): $OutFile"
             continue
         }
         $r = Get-Content $OutFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($r.ok -ne $true) {
-            $lastError = "self-test failed on ${platform}: $($r.error) :: $detail"
+            $lastError = "self-test failed on ${platform} (attempt $attempt): $($r.error) :: $detail"
             continue
         }
-        Write-Host ("Self-test OK ({0}, platform={1}): {2}" -f (Split-Path -Leaf $ExePath), $platform, ($r.checks -join ", "))
+        Write-Host ("Self-test OK ({0}, platform={1}, attempt={2}): {3}" -f (Split-Path -Leaf $ExePath), $platform, $attempt, ($r.checks -join ", "))
         return
     }
     throw $lastError
 }
 
+function Test-V100Control {
+    Write-Host "::group::v1.0.0 startup control probe (unmodified previous release)"
+    $url = "https://github.com/Kimtaeyoun0917/capture-studio-lite/releases/download/v1.0.0/CaptureStudioLite.exe"
+    $v100 = Join-Path $env:RUNNER_TEMP "v100_CaptureStudioLite.exe"
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $v100 -UseBasicParsing
+        $results = @()
+        foreach ($i in 1..4) {
+            $plat = if ($i % 2) { "windows" } else { "minimal" }
+            $env:QT_QPA_PLATFORM = $plat
+            try {
+                $p = Start-Process -FilePath $v100 -PassThru -WindowStyle Hidden
+                $exited = $p.WaitForExit(5000)
+                if ($exited) {
+                    $results += ("{0}=exit:{1}" -f $plat, $p.ExitCode)
+                } else {
+                    $results += ("{0}=alive" -f $plat)
+                    try { $p.Kill() } catch { }
+                }
+            } finally {
+                Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+            }
+        }
+        Write-Host ("v1.0.0 startup results: " + ($results -join ", "))
+    } catch {
+        Write-Host "v1.0.0 control probe failed: $_"
+    }
+    Write-Host "::endgroup::"
+}
+
 Write-Host "::group::Self-test built binaries"
+Test-V100Control
 Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_onedir.json")
 Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
 Write-Host "::endgroup::"

@@ -67,14 +67,18 @@ function Show-CrashDiagnostics {
 
 function Invoke-SelfTest([string]$exePath, [string]$outFile) {
     $lastError = ""
-    foreach ($platform in @("windows", "minimal")) {
+    # Qt 5.15's QApplication constructor intermittently dies with 0xC0000005 in the headless
+    # CI session before any app code executes; retry with fresh processes (alternating the two
+    # Qt platform plugins we ship). A real app failure fails on every attempt.
+    foreach ($attempt in 1..6) {
+        $platform = if ($attempt % 2) { "windows" } else { "minimal" }
         if (Test-Path $outFile) { Remove-Item $outFile -Force }
         $env:QT_QPA_PLATFORM = $platform
         try {
             $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
             if (-not $p.WaitForExit(90000)) {
                 try { $p.Kill() } catch { }
-                $lastError = "self-test timed out after 90 s on ${platform}: $exePath"
+                $lastError = "self-test timed out after 90 s on ${platform} (attempt $attempt): $exePath"
                 Show-CrashDiagnostics
                 continue
             }
@@ -85,21 +89,22 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
         $detail = ""
         if (Test-Path $outFile) { $detail = (Get-Content $outFile -Raw -Encoding UTF8) }
         if ($code -ne 0) {
-            $lastError = "self-test exit code $code on $platform for $exePath :: $detail"
+            $lastError = "self-test exit code $code on $platform (attempt $attempt) for $exePath :: $detail"
             Write-Host $lastError
-            Show-CrashDiagnostics
+            if (Test-Path ($outFile + ".trace")) { Write-Host ("TRACE: " + (Get-Content ($outFile + ".trace") -Raw -Encoding UTF8)) }
+            if ($attempt -le 2) { Show-CrashDiagnostics }
             continue
         }
         if (-not (Test-Path $outFile)) {
-            $lastError = "self-test result file missing on ${platform}: $outFile"
+            $lastError = "self-test result file missing on ${platform} (attempt $attempt): $outFile"
             continue
         }
         $result = Get-Content $outFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($result.ok -ne $true) {
-            $lastError = "self-test not ok on ${platform}: $($result.error) :: $detail"
+            $lastError = "self-test not ok on ${platform} (attempt $attempt): $($result.error) :: $detail"
             continue
         }
-        Write-Host ("Self-test OK ({0}, platform={1})" -f (Split-Path -Leaf $exePath), $platform)
+        Write-Host ("Self-test OK ({0}, platform={1}, attempt={2})" -f (Split-Path -Leaf $exePath), $platform, $attempt)
         return $result
     }
     Assert-True $false $lastError
