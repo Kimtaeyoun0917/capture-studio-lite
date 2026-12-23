@@ -972,12 +972,18 @@ def enable_per_monitor_dpi():
 def main():
     if "--self-test" in sys.argv:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from selftest import run_self_test
-
         out_path = None
         for arg in sys.argv[1:]:
             if arg.startswith("--self-test-out="):
                 out_path = arg.split("=", 1)[1].strip("\"")
+        if out_path:
+            try:
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump({"ok": False, "progress": "main_entered"}, f)
+            except Exception:
+                pass
+        from selftest import run_self_test
+
         sys.exit(run_self_test(sys.modules[__name__], out_path))
     enable_per_monitor_dpi()
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
