@@ -164,7 +164,7 @@ $payload = @{
     presets = @( @{ name = "VerifyPreset"; width = 777; height = 555 } )
 }
 $json = $payload | ConvertTo-Json -Depth 6 -Compress
-$startTag = "\n###CAPTURESTUDIOLITE_BACKUP_START###"
+$startTag = "`n###CAPTURESTUDIOLITE_BACKUP_START###"
 $endTag = "###CAPTURESTUDIOLITE_BACKUP_END###"
 $allBytes = [System.IO.File]::ReadAllBytes($setupFull)
 $fs = [System.IO.File]::Open($backupSetup, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
