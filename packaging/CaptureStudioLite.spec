@@ -167,6 +167,51 @@ def should_drop(entry_name: str) -> bool:
     return False
 
 
+# --- Guard against PyInstaller's QtLibraryInfo occasionally resolving a wrong Qt prefix ---
+# On some CI runs the isolated probe subprocess reports <python>/plugins instead of
+# <site-packages>/PyQt5/Qt5/plugins (PyQt5 could not embed its qt.conf there), which makes
+# PyInstaller's Qt hooks fail with "Qt plugin directory ... does not exist!". Validate the
+# reported location against the actual PyQt5 package and patch it if needed.
+def _ensure_qt_locations():
+    try:
+        import importlib.util
+        import pathlib
+        from PyInstaller.utils.hooks import qt as _pqt
+
+        info = _pqt.get_qt_library_info("PyQt5")
+        loc = getattr(info, "location", None)
+        if not loc:
+            return
+        spec = importlib.util.find_spec("PyQt5")
+        if not spec or not spec.submodule_search_locations:
+            return
+        pkg_dirs = list(spec.submodule_search_locations)
+        qt5 = None
+        for pkg_dir in pkg_dirs:
+            cand = os.path.join(pkg_dir, "Qt5")
+            if os.path.isdir(os.path.join(cand, "plugins")):
+                qt5 = cand
+                break
+        if not qt5:
+            return
+        if os.path.isdir(str(loc.get("PluginsPath", ""))) and os.path.isdir(str(loc.get("TranslationsPath", ""))):
+            return
+        loc["PrefixPath"] = qt5
+        loc["BinariesPath"] = os.path.join(qt5, "bin")
+        loc["LibrariesPath"] = os.path.join(qt5, "lib")
+        loc["PluginsPath"] = os.path.join(qt5, "plugins")
+        loc["TranslationsPath"] = os.path.join(qt5, "translations")
+        loc["DataPath"] = qt5
+        loc["HeadersPath"] = os.path.join(qt5, "include")
+        info.qt_lib_dir = pathlib.Path(loc["BinariesPath"])
+        info.qt_inside_package = True
+        print("[capture-studio-lite] patched QtLibraryInfo location -> " + qt5)
+    except Exception as _e:  # never let diagnostics break the build
+        print("[capture-studio-lite] QtLibraryInfo check skipped: %r" % (_e,))
+
+
+_ensure_qt_locations()
+
 a = Analysis(
     [os.path.join(SRC, "main.py")],
     pathex=[SRC],
