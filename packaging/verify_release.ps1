@@ -74,7 +74,7 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
             $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
             if (-not $p.WaitForExit(90000)) {
                 try { $p.Kill() } catch { }
-                $lastError = "self-test timed out after 90 s on $platform: $exePath"
+                $lastError = "self-test timed out after 90 s on ${platform}: $exePath"
                 Show-CrashDiagnostics
                 continue
             }
@@ -91,12 +91,12 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
             continue
         }
         if (-not (Test-Path $outFile)) {
-            $lastError = "self-test result file missing on $platform: $outFile"
+            $lastError = "self-test result file missing on ${platform}: $outFile"
             continue
         }
         $result = Get-Content $outFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($result.ok -ne $true) {
-            $lastError = "self-test not ok on $platform: $($result.error) :: $detail"
+            $lastError = "self-test not ok on ${platform}: $($result.error) :: $detail"
             continue
         }
         Write-Host ("Self-test OK ({0}, platform={1})" -f (Split-Path -Leaf $exePath), $platform)
