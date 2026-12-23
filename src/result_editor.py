@@ -2,7 +2,7 @@ import os
 from typing import Callable, Optional
 
 from PyQt5.QtCore import Qt, QSize, QTimer
-from PyQt5.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPixmap
+from PyQt5.QtGui import QColor, QGuiApplication, QIcon, QImage, QImageReader, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -75,6 +75,16 @@ class CaptureResultWindow(QMainWindow):
         self._auto_save_timer = QTimer(self)
         self._auto_save_timer.setSingleShot(True)
         self._auto_save_timer.timeout.connect(lambda: self.save_editor_prefs(show_toast=False))
+
+        # Recent-capture thumbnails are built on demand (only while the window is visible on the 'recent' tab),
+        # in small chunks, decoding directly at thumbnail size instead of loading full-resolution screenshots.
+        self._recent_pending = []
+        self._recent_load_idx = 0
+        self._recent_gen = 0
+        self._recent_dirty = True
+        self._recent_timer = QTimer(self)
+        self._recent_timer.setSingleShot(True)
+        self._recent_timer.timeout.connect(self._load_recent_chunk)
 
         self.setWindowTitle("Capture Studio Lite - 결과창")
         self.setWindowIcon(get_icon("rect_capture", "#2563EB", 28))
@@ -682,6 +692,8 @@ class CaptureResultWindow(QMainWindow):
         self.right_stack.setCurrentIndex(idx)
         for i, b in enumerate(self.tab_btns):
             b.setChecked(i == idx)
+        if idx == 0:
+            self._ensure_recent_loaded()
 
     def _native_100_zoom(self) -> float:
         """1:1 actual screen size accounting for Windows HiDPI scaling."""
@@ -695,9 +707,13 @@ class CaptureResultWindow(QMainWindow):
         self.canvas.close_inline_editor(commit=False)
         self.capture_id = capture_id
         self.file_path = file_path
-        self._orig_image = image.convertToFormat(QImage.Format_ARGB32).copy()
+        # QImage is implicitly shared; the canvas replaces base_image with new objects instead of mutating in place,
+        # so the original and the working image can share one buffer instead of keeping two full copies.
+        orig = image.convertToFormat(QImage.Format_ARGB32)
+        self._orig_image = orig
+        self.canvas.base_image = orig
+        self.canvas.release_render_cache()
 
-        self.canvas.base_image = self._orig_image.copy()
         self.canvas.items.clear()
         self.canvas.undo_stack.clear()
         self.canvas.redo_stack.clear()
@@ -740,7 +756,8 @@ class CaptureResultWindow(QMainWindow):
         if self._orig_image is None:
             return
         self.canvas.push_undo()
-        self.canvas.base_image = self._orig_image.copy()
+        self.canvas.base_image = self._orig_image
+        self.canvas.release_render_cache()
         self.canvas.items.clear()
         self.canvas.selected_idx = None
         self.canvas._update_widget_size()
@@ -994,7 +1011,8 @@ class CaptureResultWindow(QMainWindow):
         """Crop image, save it into recent captures list, and copy to clipboard immediately."""
         if not self.canvas.apply_crop():
             return
-        cropped = self.canvas.base_image.copy()
+        cropped = self.canvas.base_image
+        self.canvas.release_render_cache()
         # 1. Copy cropped image to clipboard immediately
         QGuiApplication.clipboard().setImage(cropped)
         # 2. Save & add to recent captures list
@@ -1003,7 +1021,7 @@ class CaptureResultWindow(QMainWindow):
         cid = self.storage.record_capture(path, "crop", cropped.width(), cropped.height())
         self.capture_id = cid
         self.file_path = path
-        self._orig_image = cropped.copy()
+        self._orig_image = cropped
         self.setWindowTitle(f"Capture Studio Lite - {os.path.basename(path)}")
         self.refresh_recent_list()
         self.set_original_size()
@@ -1112,32 +1130,95 @@ class CaptureResultWindow(QMainWindow):
         self._schedule_auto_save()
 
     def refresh_recent_list(self):
-        self.recent_list.blockSignals(True)
-        self.recent_list.clear()
+        """Query recent captures and (re)schedule on-demand thumbnail loading.
+        Thumbnails are only decoded while the window is visible and the '최근 캡처' tab is active,
+        in small event-loop chunks, so opening the editor after a capture is not blocked by 100 image decodes."""
         query = self.recent_search.text().strip() if hasattr(self, "recent_search") else ""
         items = self.storage.list_captures(query=query, newest_first=True, include_folder_scan=bool(query))
         max_h = int(self.storage.settings.get("max_history", 999))
         total = len(items)
-        # Keep UI fast & light: render up to 100 thumbnails at once; rest accessible via folder or full search
-        visible = items[:100]
         if query:
             self.recent_count_lbl.setText(f"검색 결과 [{total}건]")
         elif total > 100:
             self.recent_count_lbl.setText(f"최근 100장 표시 (전체 {total}/{max_h}장 · 폴더 보기)")
         else:
             self.recent_count_lbl.setText(f"최근 캡처 [{total}장/{max_h}장]")
-        for c in visible:
-            pix = QPixmap(c["file_path"])
-            icon = QIcon(pix.scaled(166, 100, Qt.KeepAspectRatio, Qt.SmoothTransformation)) if not pix.isNull() else QIcon()
-            sz_txt = f"{c['width']}×{c['height']}" if c["width"] > 0 else os.path.basename(c["file_path"])[:16]
-            it = QListWidgetItem(icon, sz_txt)
-            it.setTextAlignment(Qt.AlignHCenter | Qt.AlignTop)
-            it.setToolTip(f"{os.path.basename(c['file_path'])}\n{c['created_at']}")
-            it.setData(Qt.UserRole, c)
-            self.recent_list.addItem(it)
-            if self.capture_id and c["id"] == self.capture_id:
-                it.setSelected(True)
+        # Keep UI fast & light: render up to 100 thumbnails; rest accessible via folder or full search
+        self._recent_pending = items[:100]
+        self._recent_gen += 1
+        self._recent_load_idx = 0
+        self._recent_dirty = True
+        self._recent_timer.stop()
+        self.recent_list.blockSignals(True)
+        self.recent_list.clear()
         self.recent_list.blockSignals(False)
+        self._ensure_recent_loaded()
+
+    def _ensure_recent_loaded(self):
+        if not self._recent_dirty:
+            return
+        if not self.isVisible() or self.right_stack.currentIndex() != 0:
+            return
+        self._recent_dirty = False
+        self._recent_timer.start(0)
+
+    @staticmethod
+    def _make_thumb_icon(file_path: str) -> QIcon:
+        """Decode a capture straight to thumbnail size with QImageReader (avoids loading full 4K screenshots into RAM)."""
+        reader = QImageReader(file_path)
+        size = reader.size()
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            # Decode at 2x the 166x100 icon box for sharp HiDPI thumbnails, then let QIcon/Qt scale smoothly.
+            size.scale(166 * 2, 100 * 2, Qt.KeepAspectRatio)
+            reader.setScaledSize(size)
+        img = reader.read()
+        if img.isNull():
+            return QIcon()
+        return QIcon(QPixmap.fromImage(img))
+
+    def _load_recent_chunk(self):
+        if not self.isVisible() or self.right_stack.currentIndex() != 0:
+            return
+        gen = self._recent_gen
+        end = min(len(self._recent_pending), self._recent_load_idx + 8)
+        self.recent_list.blockSignals(True)
+        try:
+            for c in self._recent_pending[self._recent_load_idx:end]:
+                icon = self._make_thumb_icon(c["file_path"])
+                sz_txt = f"{c['width']}×{c['height']}" if c["width"] > 0 else os.path.basename(c["file_path"])[:16]
+                it = QListWidgetItem(icon, sz_txt)
+                it.setTextAlignment(Qt.AlignHCenter | Qt.AlignTop)
+                it.setToolTip(f"{os.path.basename(c['file_path'])}\n{c['created_at']}")
+                it.setData(Qt.UserRole, c)
+                self.recent_list.addItem(it)
+                if self.capture_id and c["id"] == self.capture_id:
+                    it.setSelected(True)
+        finally:
+            self.recent_list.blockSignals(False)
+        self._recent_load_idx = end
+        if self._recent_load_idx < len(self._recent_pending) and gen == self._recent_gen:
+            self._recent_timer.start(0)
+
+    def _release_hidden_buffers(self):
+        """Called when the editor window is hidden: free thumbnail icons and render caches, keep current edit state."""
+        self._recent_timer.stop()
+        self.recent_list.blockSignals(True)
+        self.recent_list.clear()
+        self.recent_list.blockSignals(False)
+        self._recent_load_idx = 0
+        self._recent_dirty = True
+        self.canvas.release_render_cache()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # isVisible() may still be false while showEvent is being delivered, so schedule the chunk timer directly.
+        if self._recent_dirty and self.right_stack.currentIndex() == 0:
+            self._recent_dirty = False
+            self._recent_timer.start(0)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._release_hidden_buffers()
 
     def _open_save_folder(self):
         folder = self.storage.settings.get("auto_save_dir", CAPTURES_DIR) or CAPTURES_DIR

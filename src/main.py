@@ -1,9 +1,8 @@
 import ctypes
 import json
 import os
-import shutil
 import sys
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 try:
     import winreg
@@ -12,6 +11,73 @@ except ImportError:  # Windows가 아닌 테스트 환경
 
 BACKUP_START_TAG = b"\n###CAPTURESTUDIOLITE_BACKUP_START###"
 BACKUP_END_TAG = b"###CAPTURESTUDIOLITE_BACKUP_END###"
+SETUP_TEMPLATE_NAME = "SetupTemplate.exe"
+SETUP_EXE_NAME = "CaptureStudioLite_Setup.exe"
+BACKUP_SCAN_LIMIT = 1024 * 1024
+
+
+def read_embedded_backup_from_exe(exe_path: str) -> Optional[dict]:
+    """Read the optional settings backup payload (JSON) appended to a Setup EXE.
+    Shared format between 'export portable setup EXE' and the installer's --import-backup CLI."""
+    try:
+        with open(exe_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            read_len = min(size, BACKUP_SCAN_LIMIT)
+            f.seek(size - read_len)
+            tail = f.read(read_len)
+        s = tail.rfind(BACKUP_START_TAG)
+        e = tail.rfind(BACKUP_END_TAG)
+        if s != -1 and e != -1 and e > s:
+            raw_json = tail[s + len(BACKUP_START_TAG) : e].decode("utf-8")
+            data = json.loads(raw_json)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def apply_backup_payload(data: dict, storage_service=None) -> None:
+    """Restore settings, hotkeys and presets from a backup payload."""
+    from storage import CAPTURES_DIR, StorageService
+
+    settings_data = data.get("settings")
+    if isinstance(settings_data, dict):
+        save_dir = settings_data.get("auto_save_dir", "")
+        parent = os.path.dirname(save_dir) if save_dir else ""
+        # If the saved folder belongs to another PC/user, fall back to this user's Documents folder (same as old installer wizard).
+        if save_dir and parent and not os.path.exists(parent):
+            settings_data["auto_save_dir"] = CAPTURES_DIR
+
+    svc = storage_service if storage_service is not None else StorageService()
+    svc.import_backup_dict(data)
+
+
+def run_installer_cli(argv) -> int:
+    """Fast CLI called by the Inno Setup installer ([Code]) before PyQt5 is loaded.
+    --has-backup <setup.exe>    : 0 if a payload exists, 3 otherwise
+    --import-backup <setup.exe> : restore the payload; 0 restored, 3 none, 4 error
+    """
+    if len(argv) < 3:
+        return 4
+    mode, target = argv[1], argv[2]
+    data = read_embedded_backup_from_exe(target)
+    if mode == "--has-backup":
+        return 0 if data is not None else 3
+    if mode == "--import-backup":
+        if data is None:
+            return 3
+        try:
+            apply_backup_payload(data)
+            return 0
+        except Exception:
+            return 4
+    return 4
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("--has-backup", "--import-backup"):
+    sys.exit(run_installer_cli(sys.argv))
 
 
 def get_app_exe_path() -> str:
@@ -73,12 +139,13 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from capture_overlay import FixedCaptureOverlay, FreeformCaptureOverlay, grab_virtual_desktop_native
 from hotkeys import GlobalHotkeyManager
 from icons import get_icon
-from manual_dialog import ManualDialog
-from result_editor import CaptureResultWindow
 from storage import CAPTURES_DIR, StorageService
+
+# Heavy modules (editor window, manual dialog, capture overlay) are lazy-imported on first use to speed up startup.
+if TYPE_CHECKING:
+    from result_editor import CaptureResultWindow
 
 
 class SettingsDialog(QDialog):
@@ -581,7 +648,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.storage = StorageService()
         self.overlay = None
-        self.editor: Optional[CaptureResultWindow] = None
+        self.editor: Optional["CaptureResultWindow"] = None
         self._really_quit = False
         self._notified_tray = False
 
@@ -755,6 +822,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(180, lambda: self._launch_rect_overlay(instant=False))
 
     def _launch_rect_overlay(self, instant: bool):
+        from capture_overlay import FixedCaptureOverlay
+
         self.overlay = FixedCaptureOverlay(self.storage, self._on_captured, self._on_capture_cancel, instant_mode=instant)
         self.overlay.show()
         self.overlay.activateWindow()
@@ -764,6 +833,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(180, self._launch_freeform_overlay)
 
     def _launch_freeform_overlay(self):
+        from capture_overlay import FreeformCaptureOverlay
+
         self.overlay = FreeformCaptureOverlay(self._on_captured, self._on_capture_cancel)
         self.overlay.show()
         self.overlay.activateWindow()
@@ -773,6 +844,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(200, self._do_fullscreen_capture)
 
     def _do_fullscreen_capture(self):
+        from capture_overlay import grab_virtual_desktop_native
+
         native_img, _, _ = grab_virtual_desktop_native()
         self._on_captured(native_img, "full")
 
@@ -781,8 +854,10 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.activateWindow()
 
-    def _ensure_editor(self) -> CaptureResultWindow:
+    def _ensure_editor(self) -> "CaptureResultWindow":
         if self.editor is None:
+            from result_editor import CaptureResultWindow
+
             self.editor = CaptureResultWindow(
                 self.storage,
                 on_new_capture_rect=self.start_instant_rect_capture,
@@ -842,6 +917,8 @@ class MainWindow(QMainWindow):
             self.editor.refresh_shortcut_labels()
 
     def open_manual(self):
+        from manual_dialog import ManualDialog
+
         dlg = ManualDialog(self, storage=self.storage)
         dlg.exec_()
 
@@ -893,6 +970,15 @@ def enable_per_monitor_dpi():
 
 
 def main():
+    if "--self-test" in sys.argv:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from selftest import run_self_test
+
+        out_path = None
+        for arg in sys.argv[1:]:
+            if arg.startswith("--self-test-out="):
+                out_path = arg.split("=", 1)[1].strip("\"")
+        sys.exit(run_self_test(sys.modules[__name__], out_path))
     enable_per_monitor_dpi()
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
