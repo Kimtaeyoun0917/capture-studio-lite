@@ -50,6 +50,31 @@ $distDirSize = (Get-ChildItem $onedirDir -Recurse -File | Measure-Object Length 
 Write-Host ("onedir payload: {0:N0} bytes ({1:N2} MB)" -f $distDirSize, ($distDirSize / 1MB))
 Write-Host ("portable exe:   {0:N0} bytes ({1:N2} MB)" -f (Get-Item $portableExe).Length, ((Get-Item $portableExe).Length / 1MB))
 
+function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$TimeoutSec = 90) {
+    if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
+    $env:QT_QPA_PLATFORM = "offscreen"
+    try {
+        $p = Start-Process -FilePath $ExePath -ArgumentList @("--self-test", "--self-test-out=$OutFile") -PassThru -NoNewWindow
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            try { $p.Kill() } catch { }
+            throw "self-test timed out after $TimeoutSec s: $ExePath"
+        }
+        $code = $p.ExitCode
+    } finally {
+        Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+    }
+    if ($code -ne 0) { throw "self-test exit code $code: $ExePath" }
+    if (-not (Test-Path $OutFile)) { throw "self-test result file missing: $OutFile" }
+    $r = Get-Content $OutFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($r.ok -ne $true) { throw "self-test failed: $($r.error)" }
+    Write-Host ("Self-test OK ({0}): {1}" -f (Split-Path -Leaf $ExePath), ($r.checks -join ", "))
+}
+
+Write-Host "::group::Self-test built binaries (offscreen)"
+Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_onedir.json")
+Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
+Write-Host "::endgroup::"
+
 # 5) Locate Inno Setup (preinstalled on windows-latest; choco fallback)
 $iscc = $null
 $candidates = @()

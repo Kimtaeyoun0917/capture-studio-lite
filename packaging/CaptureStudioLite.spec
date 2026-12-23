@@ -58,11 +58,13 @@ QT_EXCLUDES = [
 ]
 
 # --- unused Python standard library modules ---
+# NOTE: zipfile, shutil, pathlib, urllib.parse and ipaddress are kept because PyInstaller's
+# pyi_rth_inspect runtime hook imports zipfile at startup (via dataclasses -> inspect).
 STDLIB_EXCLUDES = [
     "unittest", "pydoc", "pydoc_data", "tkinter", "_tkinter", "turtle", "turtledemo",
-    "email", "http", "urllib", "xml", "xmlrpc", "ftplib", "netrc", "ipaddress",
+    "email", "http", "xml", "xmlrpc", "ftplib", "netrc",
     "ssl", "_ssl", "socket", "_socket", "select", "selectors", "hashlib", "_hashlib",
-    "bz2", "_bz2", "lzma", "_lzma", "gzip", "tarfile", "zipfile", "shutil",
+    "bz2", "_bz2", "lzma", "_lzma", "gzip", "tarfile",
     "subprocess", "signal", "statistics", "fractions", "decimal", "_decimal",
     "unicodedata", "csv", "calendar", "bisect", "colorsys", "getopt", "getpass",
     "gettext", "mimetypes", "nturl2path", "numbers", "pprint", "py_compile",
