@@ -22,9 +22,9 @@ try {
 }
 
 function Show-CrashEventLog {
-    Start-Sleep -Milliseconds 1500
+    Start-Sleep -Milliseconds 3000
     try {
-        $events = Get-WinEvent -FilterHashtable @{LogName = 'Application'} -MaxEvents 80 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite' }
+        $events = Get-WinEvent -FilterHashtable @{LogName = 'Application'} -MaxEvents 80 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite' -and $_.Message -notmatch 'v100_' }
         if ($events) {
             $events | Select-Object -First 4 | ForEach-Object { Write-Host ("EVENTLOG[{0}] {1} id={2}: {3}" -f $_.TimeCreated, $_.ProviderName, $_.Id, ($_.Message -replace "`r?`n", " | ")) }
         } else {
