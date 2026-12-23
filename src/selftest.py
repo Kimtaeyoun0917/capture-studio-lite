@@ -93,7 +93,7 @@ def run_self_test(main_mod, out_path=None) -> int:
         _progress(out_path, "creating_qapplication")
         app = QApplication.instance() or QApplication([])
         _progress(out_path, "qapplication_ready:" + app.platformName())
-        checks.append("qt_app_offscreen:" + app.platformName())
+        checks.append("qt_app:" + app.platformName())
 
         # 1) Lazy import contract: heavy modules must not load before they are needed.
         early = [m for m in ("result_editor", "manual_dialog", "capture_overlay") if m in sys.modules]

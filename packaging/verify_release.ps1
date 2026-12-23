@@ -49,7 +49,8 @@ function Get-UninstallEntry() {
 
 function Invoke-SelfTest([string]$exePath, [string]$outFile) {
     if (Test-Path $outFile) { Remove-Item $outFile -Force }
-    $env:QT_QPA_PLATFORM = "offscreen"
+    # Native 'windows' platform plugin (what end users run); the Qt 5.15 offscreen plugin can crash on Windows CI runners.
+    $env:QT_QPA_PLATFORM = "windows"
     try {
         $p = Start-Process -FilePath $exePath -ArgumentList @("--self-test", "--self-test-out=$outFile") -PassThru -NoNewWindow
         if (-not $p.WaitForExit(90000)) {

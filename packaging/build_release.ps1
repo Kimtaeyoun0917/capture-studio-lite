@@ -63,7 +63,9 @@ Write-Host ("portable exe:   {0:N0} bytes ({1:N2} MB)" -f (Get-Item $portableExe
 
 function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$TimeoutSec = 90) {
     if (Test-Path $OutFile) { Remove-Item $OutFile -Force }
-    $env:QT_QPA_PLATFORM = "offscreen"
+    # Use the native 'windows' platform plugin (the same one end users run). Qt 5.15's 'offscreen'
+    # plugin is known to crash intermittently on Windows CI runners.
+    $env:QT_QPA_PLATFORM = "windows"
     try {
         $p = Start-Process -FilePath $ExePath -ArgumentList @("--self-test", "--self-test-out=$OutFile") -PassThru -NoNewWindow
         if (-not $p.WaitForExit($TimeoutSec * 1000)) {
@@ -89,7 +91,7 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
     Write-Host ("Self-test OK ({0}): {1}" -f (Split-Path -Leaf $ExePath), ($r.checks -join ", "))
 }
 
-Write-Host "::group::Self-test built binaries (offscreen)"
+Write-Host "::group::Self-test built binaries"
 Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_onedir.json")
 Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
 Write-Host "::endgroup::"
