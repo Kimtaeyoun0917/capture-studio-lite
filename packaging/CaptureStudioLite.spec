@@ -131,10 +131,10 @@ DROP_BIN_NAMES = {
 }
 KEEP_QT_PLUGINS = {
     # Windows release set
-    "qwindows.dll", "qoffscreen.dll", "qwindowsvistastyle.dll",
+    "qwindows.dll", "qoffscreen.dll", "qminimal.dll", "qwindowsvistastyle.dll",
     "qico.dll", "qjpeg.dll", "qwebp.dll", "qgif.dll",
     # Linux equivalents (only used for local smoke builds; absent on Windows)
-    "libqoffscreen.so", "libqxcb.so",
+    "libqoffscreen.so", "libqxcb.so", "libqminimal.so",
 }
 
 # PyQt5 5.15 wheels bundle an old Visual C++ runtime (14.26, VS2019) under PyQt5/Qt5/bin.
