@@ -60,10 +60,17 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
     } finally {
         Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
     }
-    Assert-True ($code -eq 0) "self-test exit code $code for $exePath"
+    if ($code -ne 0) {
+        $detail = ""
+        if (Test-Path $outFile) { $detail = (Get-Content $outFile -Raw -Encoding UTF8) }
+        Assert-True $false "self-test exit code $code for $exePath :: $detail"
+    }
     Assert-True (Test-Path $outFile) "self-test result file missing: $outFile"
     $result = Get-Content $outFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    Assert-True ($result.ok -eq $true) "self-test not ok: $($result.error)"
+    if ($result.ok -ne $true) {
+        $detail = (Get-Content $outFile -Raw -Encoding UTF8)
+        Assert-True $false "self-test not ok: $($result.error) :: $detail"
+    }
     return $result
 }
 
