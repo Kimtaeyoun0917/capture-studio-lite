@@ -15,7 +15,7 @@
 
 #define MyAppName "Capture Studio Lite"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.1.1"
 #endif
 #define MyAppPublisher "Capture Studio Lite"
 #define MyAppExeName "CaptureStudioLite.exe"

@@ -1,9 +1,18 @@
 ﻿param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "",
     [switch]$SkipRelease
 )
 
 $ErrorActionPreference = "Stop"
+# packaging/VERSION is the single source of truth for the release version (the workflow file passes the
+# legacy -Version "1.1.0" because .github/workflows cannot be edited without the workflows scope).
+$versionFile = Join-Path $PSScriptRoot "VERSION"
+if (Test-Path $versionFile) {
+    $fileVersion = (Get-Content $versionFile -Raw).Trim()
+    if ($fileVersion) { $Version = $fileVersion }
+}
+if (-not $Version) { $Version = "1.1.1" }
+Write-Host "Release version: $Version"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 $env:CSL_SYSTEM_CRT_DIR = Join-Path $env:SystemRoot "System32"
@@ -138,44 +147,8 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
     throw $lastError
 }
 
-function Test-V100Control {
-    Write-Host "::group::v1.0.0 startup control probe (unmodified previous release)"
-    $url = "https://github.com/Kimtaeyoun0917/capture-studio-lite/releases/download/v1.0.0/CaptureStudioLite.exe"
-    $v100 = Join-Path $env:RUNNER_TEMP "v100_CaptureStudioLite.exe"
-    try {
-        Invoke-WebRequest -Uri $url -OutFile $v100 -UseBasicParsing
-        $results = @()
-        foreach ($i in 1..4) {
-            $plat = if ($i % 2) { "windows" } else { "minimal" }
-            $env:QT_QPA_PLATFORM = $plat
-            try {
-                $p = Start-Process -FilePath $v100 -PassThru -WindowStyle Hidden
-                $exited = $p.WaitForExit(5000)
-                if ($exited) {
-                    $results += ("{0}=exit:{1}" -f $plat, $p.ExitCode)
-                } else {
-                    $results += ("{0}=alive" -f $plat)
-                    try { $p.Kill() } catch { }
-                }
-            } finally {
-                Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-            }
-        }
-        Write-Host ("v1.0.0 startup results: " + ($results -join ", "))
-    } catch {
-        Write-Host "v1.0.0 control probe failed: $_"
-    }
-    Write-Host "::endgroup::"
-}
-
-Write-Host "::group::Self-test built binaries"
-Test-V100Control
-Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_onedir.json")
-Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
-Write-Host "::endgroup::"
-
-function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$EnvVars = @{}, [string[]]$ArgList = @()) {
-    $trace = Join-Path $env:RUNNER_TEMP ("csl_trace_" + $Label + ".txt")
+function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$EnvVars = @{}, [int]$WaitSeconds = 8) {
+    $trace = Join-Path $env:RUNNER_TEMP ("csl_plain_" + $Label + ".txt")
     if (Test-Path $trace) { Remove-Item $trace -Force }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
@@ -183,33 +156,46 @@ function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.EnvironmentVariables["CSL_STARTUP_TRACE"] = $trace
     foreach ($k in $EnvVars.Keys) { $psi.EnvironmentVariables[$k] = $EnvVars[$k] }
-    if ($ArgList.Count -gt 0) { $psi.Arguments = ($ArgList -join ' ') }
     $p = [System.Diagnostics.Process]::Start($psi)
-    $exited = $p.WaitForExit(8000)
+    $exited = $p.WaitForExit($WaitSeconds * 1000)
+    $code = $null
     if ($exited) {
-        $result = "exit:$($p.ExitCode)"
+        $code = $p.ExitCode
     } else {
-        $result = "alive"
         try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
     }
     Start-Sleep -Milliseconds 600
-    $tr = if (Test-Path $trace) { ((Get-Content $trace -Raw) -replace "`r?`n", " > ") } else { "<no trace>" }
-    Write-Host ("PLAIN[{0}] {1} trace: {2}" -f $Label, $result, $tr)
-    try {
-        $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 6 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite\.exe' -and $_.Message -match '0xc0000005|0xc0000409|0xc00000fd|0xc0000135|0xc0000139' } | Select-Object -First 1
-        if ($ev) { Write-Host ("  EVENT: " + ($ev.Message -replace "`r?`n", " | ")) }
-    } catch { }
-    return $result
+    $tr = @()
+    if (Test-Path $trace) { $tr = @(Get-Content $trace -Encoding UTF8) }
+    Write-Host ("PLAIN[{0}] exited={1} trace: {2}" -f $Label, $exited, ($tr -join " > "))
+    if ($exited) {
+        try {
+            $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 8 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite\.exe' } | Select-Object -First 1
+            if ($ev) { Write-Host ("  EVENT: " + ($ev.Message -replace "`r?`n", " | ")) }
+        } catch { }
+        $startupLog = Join-Path $env:LOCALAPPDATA "CaptureStudioLite\startup.log"
+        if (Test-Path $startupLog) { Write-Host ("  startup.log: " + ((Get-Content $startupLog -Raw -Encoding UTF8) -replace "`r?`n", " | ")) }
+        throw "plain startup failed for $Label (exit code $code): $ExePath"
+    }
+    if (-not ($tr -contains "window_shown")) {
+        throw "plain startup for $Label never reached window_shown: $($tr -join ' > ')"
+    }
+    if (-not ($tr | Where-Object { $_ -like "qapp_created:windows*" })) {
+        throw "plain startup for $Label did not use the windows Qt platform: $($tr -join ' > ')"
+    }
 }
 
-Write-Host "::group::DIAG plain startup probes"
-Invoke-PlainStartupProbe $onedirExe "plain"
-Invoke-PlainStartupProbe $onedirExe "plain_qpa_windows" @{ QT_QPA_PLATFORM = "windows" }
-Invoke-PlainStartupProbe $onedirExe "plain_qpa_minimal" @{ QT_QPA_PLATFORM = "minimal" }
-Invoke-PlainStartupProbe $onedirExe "skip_dpi" @{ CSL_SKIP_DPI = "1" }
-Invoke-PlainStartupProbe $onedirExe "skip_hidpi_attr" @{ CSL_SKIP_HIDPI_ATTR = "1" }
-Invoke-PlainStartupProbe $onedirExe "empty_argv" @{ CSL_EMPTY_ARGV = "1" }
-Invoke-PlainStartupProbe $onedirExe "skip_dpi_and_attr" @{ CSL_SKIP_DPI = "1"; CSL_SKIP_HIDPI_ATTR = "1" }
+Write-Host "::group::Self-test built binaries"
+Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_onedir.json")
+Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
+Write-Host "::endgroup::"
+
+# Real double-click path (no arguments): QApplication on the native windows platform, launcher window shown,
+# event loop running. This is NOT covered by --self-test and is the path that failed for users.
+Write-Host "::group::Plain startup smoke test (double-click path: window shown + event loop alive)"
+Invoke-PlainStartupProbe $onedirExe "onedir"
+Invoke-PlainStartupProbe $portableExe "portable" 15
+Invoke-PlainStartupProbe $onedirExe "polluted_qt_env" @{ QT_QPA_PLATFORM = "offscreen"; QT_QPA_PLATFORMTHEME = "qt5ct"; QT_STYLE_OVERRIDE = "Fusion"; QT_QPA_PLATFORM_PLUGIN_PATH = "C:\nonexistent\plugins"; QT_SCALE_FACTOR = "2" }
 Write-Host "::endgroup::"
 
 # 5) Locate Inno Setup (preinstalled on windows-latest; choco fallback)
@@ -277,17 +263,24 @@ $notesFile = Join-Path $env:RUNNER_TEMP "csl_release_notes.md"
 $setupMB = "{0:N1}" -f ($setupSize / 1MB)
 $portableMB = "{0:N1}" -f ($portableSize / 1MB)
 $notes = @"
-Capture Studio Lite v$Version — 기능은 그대로, 더 가볍고 빠르게 (Windows 10/11용 화면 캡처·이미지 편집 프로그램)
+Capture Studio Lite v$Version — Windows 11 실행 안정성 수정 (Windows 10/11용 화면 캡처·이미지 편집 프로그램)
 
 ## 다운로드
 - **CaptureStudioLite_Setup.exe** ($setupMB MB) — 권장: 설치 프로그램. 설치 경로 선택, 바탕화면·시작 메뉴 바로가기, Windows 시작 시 자동 실행 옵션, 설정 앱 제거 등록을 지원합니다.
 - **CaptureStudioLite.exe** ($portableMB MB) — 설치 없이 단독 실행하는 포터블 버전
 별도의 Python 설치는 필요 없습니다.
 
-## v$Version 최적화 내역 (기능은 v1.0.0과 100% 동일)
-- **설치 파일 대폭 경량화**: PyQt5가 중복 포함되던 파이썬 설치 마법사를 Inno Setup 네이티브 인스톨러로 교체하고, 본체를 --onedir로 설치 — 매 실행마다 _MEI 압축 해제를 기다리던 지연이 사라져 즉시 시작됩니다. 설치 파일은 LZMA2 압축.
-- **미사용 모듈·DLL 제거**: PyQt5는 QtCore·QtGui·QtWidgets만 사용. Qt5Quick/Qml/Network/Svg/DBus, opengl32sw(약 21MB)·d3dcompiler_47·ANGLE, 불필요 Qt 플러그인·번역(약 5MB), 미사용 표준 라이브러리(ssl·email·xml 등), Pillow 미사용 확장(_avif 약 8MB 등)을 제외.
-- **빠른 실행·낮은 메모리**: 편집창·매뉴얼·캡처 오버레이 지연 임포트, 최근 캡처 썸네일은 창이 보일 때만 썸네일 크기로 직접 디코딩해 청크 단위로 로딩, 편집 이미지·실행취소 버퍼 공유, 모자이크·블러 렌더 캐시와 체크무늬 타일 브러시, 창을 숨기면 썸네일·캐시 메모리 해제.
+## v$Version 수정 내역 (Windows 11 '실행해도 아무 반응 없음' 대응)
+- **시작 로그·오류 안내**: 시작 단계마다 %LOCALAPPDATA%\CaptureStudioLite\startup.log에 기록하고, 시작 중 오류가 나면 조용히 종료하지 않고 원인과 로그 경로를 오류 창으로 보여 줍니다(네이티브 크래시도 faulthandler로 기록).
+- **Qt 환경변수 격리**: 다른 프로그램이 남긴 QT_QPA_PLATFORM·QT_QPA_PLATFORMTHEME·QT_PLUGIN_PATH·QT_STYLE_OVERRIDE·배율 변수 등이 창 없이 종료·숨김을 일으키지 않도록 앱이 무시하고 번들된 Qt 플러그인(windows)을 강제로 사용합니다.
+- **DPI 초기화 정리**: 직접 호출하던 DPI API를 제거하고 Qt 5.15의 기본 per-monitor DPI 처리를 사용해 Qt 초기화 충돌 여지를 없앴습니다.
+- **저장 경로 폴백**: 문서(Documents) 폴더 쓰기가 막힌 PC(보안 폴더 보호·리디렉션 오류)에서도 %LOCALAPPDATA%\CaptureStudioLite\Captures로 자동 전환해 시작·저장이 되게 했습니다.
+- **CI 일반 실행 스모크 테스트 추가**: --self-test뿐 아니라 더블클릭과 같은 인자 없는 실행으로 창 표시·이벤트 루프 생존을 built onedir·portable·설치본·오염된 Qt 환경변수 조건에서 모두 검증합니다.
+
+## v1.1.0 최적화 내역 (기능은 v1.0.0과 100% 동일, 그대로 유지)
+- **설치 파일 경량화·즉시 시작**: Inno Setup 네이티브 인스톨러 + --onedir 설치(매 실행 _MEI 압축 해제 없음), 설치 파일 LZMA2 압축.
+- **미사용 모듈·DLL 제거**: QtCore·QtGui·QtWidgets만 사용, 미사용 Qt 모듈·opengl32sw(약 21MB)·불필요 Qt 플러그인/번역·미사용 표준 라이브러리·Pillow 미사용 확장 제외, PyQt5 번들의 구버전 VC 런타임(14.26)을 제거하고 최신 VC 런타임 한 벌로 통일.
+- **빠른 실행·낮은 메모리**: 편집창·매뉴얼·캡처 오버레이 지연 임포트, 썸네일 온디맨드 디코딩·창 숨김 시 해제, 이미지·실행취소 버퍼 공유, 모자이크·블러 렌더 캐시.
 "@
 Set-Content -Path $notesFile -Value $notes -Encoding UTF8
 

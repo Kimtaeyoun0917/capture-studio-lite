@@ -10,10 +10,13 @@ CAPTURES_DIR = os.path.join(DOCS_DIR, "Captures")
 EXPORTS_DIR = os.path.join(DOCS_DIR, "Exports")
 THUMBS_DIR = os.path.join(DOCS_DIR, "Thumbnails")
 BACKUP_DIR = os.path.join(DOCS_DIR, "Backup")
+_DEFAULT_CAPTURES_DIR = CAPTURES_DIR
 
 APPDATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "CaptureStudioLite")
 DB_PATH = os.path.join(APPDATA_DIR, "capture_studio_lite.db")
 SETTINGS_PATH = os.path.join(APPDATA_DIR, "settings.json")
+_FALLBACK_BACKUP_DIR = os.path.join(APPDATA_DIR, "Backup")
+_FALLBACK_CAPTURES_DIR = os.path.join(APPDATA_DIR, "Captures")
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "last_fixed_width": 800,
@@ -111,7 +114,27 @@ def _sanitize_settings(data: Dict[str, Any]) -> None:
                 ep.pop(k, None)
 
 
+def _use_appdata_fallback_dirs() -> None:
+    """Documents 폴더 쓰기가 막힌 PC(보안 폴더 보호·리디렉션 오류 등)에서도 시작할 수 있게 LOCALAPPDATA로 경로를 옮긴다."""
+    global DOCS_DIR, CAPTURES_DIR, EXPORTS_DIR, THUMBS_DIR, BACKUP_DIR
+    DOCS_DIR = os.path.join(APPDATA_DIR, "Documents")
+    CAPTURES_DIR = _FALLBACK_CAPTURES_DIR
+    EXPORTS_DIR = os.path.join(DOCS_DIR, "Exports")
+    THUMBS_DIR = os.path.join(DOCS_DIR, "Thumbnails")
+    BACKUP_DIR = _FALLBACK_BACKUP_DIR
+    if DEFAULT_SETTINGS.get("auto_save_dir") == _DEFAULT_CAPTURES_DIR:
+        DEFAULT_SETTINGS["auto_save_dir"] = CAPTURES_DIR
+
+
 def ensure_dirs() -> None:
+    dirs = (CAPTURES_DIR, EXPORTS_DIR, THUMBS_DIR, BACKUP_DIR, APPDATA_DIR)
+    try:
+        for d in dirs:
+            os.makedirs(d, exist_ok=True)
+        return
+    except OSError:
+        pass
+    _use_appdata_fallback_dirs()
     for d in (CAPTURES_DIR, EXPORTS_DIR, THUMBS_DIR, BACKUP_DIR, APPDATA_DIR):
         os.makedirs(d, exist_ok=True)
 
@@ -136,13 +159,23 @@ class StorageService:
         except Exception:
             pass
         _sanitize_settings(data)
-        if not data.get("auto_save_dir"):
-            data["auto_save_dir"] = CAPTURES_DIR
+        save_dir = data.get("auto_save_dir") or CAPTURES_DIR
+        try:
+            os.makedirs(save_dir, exist_ok=True)
+        except OSError:
+            save_dir = CAPTURES_DIR
+        data["auto_save_dir"] = save_dir
         return data
 
     def save_settings(self) -> None:
         ensure_dirs()
-        os.makedirs(self.settings.get("auto_save_dir", CAPTURES_DIR), exist_ok=True)
+        save_dir = self.settings.get("auto_save_dir", CAPTURES_DIR) or CAPTURES_DIR
+        try:
+            os.makedirs(save_dir, exist_ok=True)
+        except OSError:
+            save_dir = CAPTURES_DIR
+            self.settings["auto_save_dir"] = save_dir
+            os.makedirs(save_dir, exist_ok=True)
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(self.settings, f, ensure_ascii=False, indent=2)
 
@@ -192,7 +225,11 @@ class StorageService:
             target_dir = os.path.join(base_dir, now.strftime("%Y-%m-%d"))
         else:
             target_dir = base_dir
-        os.makedirs(target_dir, exist_ok=True)
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError:
+            target_dir = CAPTURES_DIR
+            os.makedirs(target_dir, exist_ok=True)
         prefix = now.strftime("%Y-%m-%d_%H-%M-%S")
         seq = 1
         while True:

@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$SetupExe,
-    [string]$Version = "1.1.0"
+    [string]$Version = "1.1.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -109,6 +109,34 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
     Assert-True $false $lastError
 }
 
+function Invoke-PlainStartup([string]$exePath, [string]$label) {
+    # Simulates a user double-clicking the installed EXE: no arguments, native windows Qt platform,
+    # launcher window must appear and the event loop must stay alive.
+    $trace = Join-Path $env:RUNNER_TEMP ("csl_plain_verify_" + $label + ".txt")
+    if (Test-Path $trace) { Remove-Item $trace -Force }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $exePath
+    $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = Split-Path -Parent $exePath
+    $psi.EnvironmentVariables["CSL_STARTUP_TRACE"] = $trace
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $exited = $p.WaitForExit(12000)
+    if ($exited) {
+        Write-Host ("PLAIN[{0}] exited early: {1}" -f $label, $p.ExitCode)
+        Show-CrashDiagnostics
+        $startupLog = Join-Path $env:LOCALAPPDATA "CaptureStudioLite\startup.log"
+        if (Test-Path $startupLog) { Write-Host ("startup.log: " + ((Get-Content $startupLog -Raw -Encoding UTF8) -replace "`r?`n", " | ")) }
+        Assert-True $false ("plain startup exited early for $label (exit code {0})" -f $p.ExitCode)
+    }
+    try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
+    Start-Sleep -Milliseconds 500
+    $tr = @()
+    if (Test-Path $trace) { $tr = @(Get-Content $trace -Encoding UTF8) }
+    Write-Host ("PLAIN[{0}] alive trace: {1}" -f $label, ($tr -join " > "))
+    Assert-True ($tr -contains "window_shown") "plain startup for $label never reached window_shown"
+    Assert-True ([bool]($tr | Where-Object { $_ -like "qapp_created:windows*" })) "plain startup for $label did not use the windows Qt platform"
+}
+
 $setupFull = (Resolve-Path $SetupExe).Path
 $setupLen = (Get-Item $setupFull).Length
 Write-Host "Verifying installer: $setupFull ($setupLen bytes)"
@@ -141,6 +169,8 @@ Assert-True (($uninstallEntries | Where-Object { $_.DisplayVersion -eq $Version 
 
 $resultA = Invoke-SelfTest (Join-Path $dirA "CaptureStudioLite.exe") (Join-Path $env:RUNNER_TEMP "csl_selftest_installed_clean.json")
 Write-Host ("Self-test checks: " + ($resultA.checks -join ", "))
+Invoke-PlainStartup (Join-Path $dirA "CaptureStudioLite.exe") "installed_clean"
+Write-Host "Test A plain startup (installed EXE, double-click path): PASS"
 
 Invoke-SilentUninstall $dirA
 Assert-True (-not (Test-Path $dirA)) "install dir still exists after uninstall: $dirA"

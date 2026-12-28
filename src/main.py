@@ -2,6 +2,8 @@ import ctypes
 import json
 import os
 import sys
+import time
+import traceback
 from typing import TYPE_CHECKING, Optional
 
 try:
@@ -959,30 +961,128 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def enable_per_monitor_dpi():
+# Environment variables that another Qt-based program on the user's PC may have set globally.
+# Inherited values can point Qt at a foreign plugin/theme, select a headless platform (no window
+# ever appears), or crash qwindows.dll during startup (e.g. QT_QPA_PLATFORMTHEME=qt5ct), so the
+# app ignores them and always uses its own bundled Qt plugins on Windows.
+_QT_ENV_VARS_TO_CLEAR = (
+    "QT_QPA_PLATFORM",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QT_QPA_PLATFORMTHEME",
+    "QT_QPA_GENERIC_PLUGINS",
+    "QT_QPA_FONTDIR",
+    "QT_STYLE_OVERRIDE",
+    "QT_SCALE_FACTOR",
+    "QT_SCREEN_SCALE_FACTORS",
+    "QT_AUTO_SCREEN_SCALE_FACTOR",
+    "QT_ENABLE_HIGHDPI_SCALING",
+    "QT_DEVICE_PIXEL_RATIO",
+    "QT_OPENGL",
+    "QT_ANGLE_PLATFORM",
+)
+
+_STARTUP_LOG_PATH: Optional[str] = None
+_STARTUP_LOG_FH = None
+
+
+def _startup_log_path() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    folder = os.path.join(base, "CaptureStudioLite")
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, "startup.log")
     except Exception:
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        except Exception:
-            pass
+        temp_dir = os.environ.get("TEMP") or os.environ.get("TMP") or folder
+        return os.path.join(temp_dir, "CaptureStudioLite_startup.log")
 
 
-def _startup_trace(step: str) -> None:
-    """Optional startup progress marker (enabled by CSL_STARTUP_TRACE=<file>) for diagnosing native crashes."""
-    path = os.environ.get("CSL_STARTUP_TRACE")
-    if not path:
-        return
+def _open_startup_log() -> None:
+    """Create a fresh startup.log for this launch and route native crash dumps (faulthandler) into it."""
+    global _STARTUP_LOG_PATH, _STARTUP_LOG_FH
+    _STARTUP_LOG_PATH = _startup_log_path()
     try:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(f"{step}\n")
+        _STARTUP_LOG_FH = open(_STARTUP_LOG_PATH, "w", encoding="utf-8", buffering=1)
+    except Exception:
+        _STARTUP_LOG_FH = None
+    try:
+        import faulthandler
+
+        if _STARTUP_LOG_FH is not None:
+            faulthandler.enable(file=_STARTUP_LOG_FH, all_threads=True)
     except Exception:
         pass
 
 
+def _startup_trace(step: str) -> None:
+    """Startup progress marker. Always written to startup.log; also appended to CSL_STARTUP_TRACE=<file> when set."""
+    line = f"[startup] {step}"
+    fh = _STARTUP_LOG_FH
+    if fh is not None:
+        try:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+            fh.flush()
+        except Exception:
+            pass
+    path = os.environ.get("CSL_STARTUP_TRACE")
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(step + "\n")
+        except Exception:
+            pass
+
+
+def _sanitize_qt_environment() -> None:
+    for name in _QT_ENV_VARS_TO_CLEAR:
+        value = os.environ.pop(name, None)
+        if value is not None:
+            _startup_trace(f"cleared inherited env {name}={value!r}")
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", "")
+        plugin_dir = os.path.join(meipass, "PyQt5", "Qt5", "plugins")
+        if os.path.isdir(plugin_dir):
+            os.environ["QT_PLUGIN_PATH"] = plugin_dir
+    elif "PyQt5" not in os.environ.get("QT_PLUGIN_PATH", ""):
+        os.environ.pop("QT_PLUGIN_PATH", None)
+    if sys.platform == "win32":
+        os.environ["QT_QPA_PLATFORM"] = "windows"
+
+
+def _show_fatal_message(text: str) -> None:
+    """Show a native error dialog even when Qt itself could not be initialized (windowed build has no console)."""
+    try:
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(0, text, "Capture Studio Lite", 0x10)
+    except Exception:
+        pass
+
+
+def _run_app() -> int:
+    _startup_trace(
+        "startup begin exe=%s frozen=%s meipass=%s cwd=%s platform=%s"
+        % (getattr(sys, "executable", ""), getattr(sys, "frozen", False), getattr(sys, "_MEIPASS", ""), os.getcwd(), sys.platform)
+    )
+    _startup_trace("qt env=" + repr({k: v for k, v in os.environ.items() if k.startswith("QT_")}))
+    _sanitize_qt_environment()
+    _startup_trace("env_sanitized")
+    # Qt 5.15's Windows platform plugin sets per-monitor DPI awareness itself (Qt default); no manual DPI API
+    # call here so our setting cannot conflict with Qt's own process-DPI setup.
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    _startup_trace("attrs_done")
+    app = QApplication(sys.argv)
+    _startup_trace("qapp_created:" + app.platformName())
+    app.setQuitOnLastWindowClosed(False)
+    win = MainWindow()
+    _startup_trace("mainwindow_created")
+    win.show()
+    _startup_trace("window_shown")
+    rc = app.exec_()
+    _startup_trace("exec_returned:%d" % rc)
+    return rc
+
+
 def main():
-    _startup_trace("main_enter")
     if "--self-test" in sys.argv:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         out_path = None
@@ -1002,23 +1102,22 @@ def main():
         from selftest import run_self_test
 
         sys.exit(run_self_test(sys.modules[__name__], out_path))
-    if os.environ.get("CSL_SKIP_DPI") != "1":
-        enable_per_monitor_dpi()
-    _startup_trace("dpi_done")
-    if os.environ.get("CSL_SKIP_HIDPI_ATTR") != "1":
-        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-    _startup_trace("attrs_done")
-    argv = [] if os.environ.get("CSL_EMPTY_ARGV") == "1" else sys.argv
-    app = QApplication(argv)
-    _startup_trace("qapp_created:" + app.platformName())
-    app.setQuitOnLastWindowClosed(False)
-    win = MainWindow()
-    _startup_trace("mainwindow_created")
-    win.show()
-    _startup_trace("window_shown")
-    rc = app.exec_()
-    _startup_trace("exec_returned:%d" % rc)
+    _open_startup_log()
+    _startup_trace("main_enter")
+    try:
+        rc = _run_app()
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001
+        tb = traceback.format_exc()
+        _startup_trace("FATAL startup error: %r" % (exc,))
+        _startup_trace(tb)
+        _show_fatal_message(
+            "Capture Studio Lite를 시작하지 못했습니다.\n\n"
+            f"{type(exc).__name__}: {exc}\n\n"
+            f"자세한 기록: {_STARTUP_LOG_PATH or ''}"
+        )
+        sys.exit(1)
     sys.exit(rc)
 
 
