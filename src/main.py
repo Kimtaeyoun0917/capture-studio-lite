@@ -969,7 +969,20 @@ def enable_per_monitor_dpi():
             pass
 
 
+def _startup_trace(step: str) -> None:
+    """Optional startup progress marker (enabled by CSL_STARTUP_TRACE=<file>) for diagnosing native crashes."""
+    path = os.environ.get("CSL_STARTUP_TRACE")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{step}\n")
+    except Exception:
+        pass
+
+
 def main():
+    _startup_trace("main_enter")
     if "--self-test" in sys.argv:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         out_path = None
@@ -989,14 +1002,24 @@ def main():
         from selftest import run_self_test
 
         sys.exit(run_self_test(sys.modules[__name__], out_path))
-    enable_per_monitor_dpi()
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-    app = QApplication(sys.argv)
+    if os.environ.get("CSL_SKIP_DPI") != "1":
+        enable_per_monitor_dpi()
+    _startup_trace("dpi_done")
+    if os.environ.get("CSL_SKIP_HIDPI_ATTR") != "1":
+        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    _startup_trace("attrs_done")
+    argv = [] if os.environ.get("CSL_EMPTY_ARGV") == "1" else sys.argv
+    app = QApplication(argv)
+    _startup_trace("qapp_created:" + app.platformName())
     app.setQuitOnLastWindowClosed(False)
     win = MainWindow()
+    _startup_trace("mainwindow_created")
     win.show()
-    sys.exit(app.exec_())
+    _startup_trace("window_shown")
+    rc = app.exec_()
+    _startup_trace("exec_returned:%d" % rc)
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

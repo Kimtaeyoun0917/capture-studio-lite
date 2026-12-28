@@ -174,6 +174,44 @@ Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_
 Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
 Write-Host "::endgroup::"
 
+function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$EnvVars = @{}, [string[]]$ArgList = @()) {
+    $trace = Join-Path $env:RUNNER_TEMP ("csl_trace_" + $Label + ".txt")
+    if (Test-Path $trace) { Remove-Item $trace -Force }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $ExePath
+    $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = Split-Path -Parent $ExePath
+    $psi.EnvironmentVariables["CSL_STARTUP_TRACE"] = $trace
+    foreach ($k in $EnvVars.Keys) { $psi.EnvironmentVariables[$k] = $EnvVars[$k] }
+    if ($ArgList.Count -gt 0) { $psi.Arguments = ($ArgList -join ' ') }
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $exited = $p.WaitForExit(8000)
+    if ($exited) {
+        $result = "exit:$($p.ExitCode)"
+    } else {
+        $result = "alive"
+        try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
+    }
+    Start-Sleep -Milliseconds 600
+    $tr = if (Test-Path $trace) { ((Get-Content $trace -Raw) -replace "`r?`n", " > ") } else { "<no trace>" }
+    Write-Host ("PLAIN[{0}] {1} trace: {2}" -f $Label, $result, $tr)
+    try {
+        $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 6 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite\.exe' -and $_.Message -match '0xc0000005|0xc0000409|0xc00000fd|0xc0000135|0xc0000139' } | Select-Object -First 1
+        if ($ev) { Write-Host ("  EVENT: " + ($ev.Message -replace "`r?`n", " | ")) }
+    } catch { }
+    return $result
+}
+
+Write-Host "::group::DIAG plain startup probes"
+Invoke-PlainStartupProbe $onedirExe "plain"
+Invoke-PlainStartupProbe $onedirExe "plain_qpa_windows" @{ QT_QPA_PLATFORM = "windows" }
+Invoke-PlainStartupProbe $onedirExe "plain_qpa_minimal" @{ QT_QPA_PLATFORM = "minimal" }
+Invoke-PlainStartupProbe $onedirExe "skip_dpi" @{ CSL_SKIP_DPI = "1" }
+Invoke-PlainStartupProbe $onedirExe "skip_hidpi_attr" @{ CSL_SKIP_HIDPI_ATTR = "1" }
+Invoke-PlainStartupProbe $onedirExe "empty_argv" @{ CSL_EMPTY_ARGV = "1" }
+Invoke-PlainStartupProbe $onedirExe "skip_dpi_and_attr" @{ CSL_SKIP_DPI = "1"; CSL_SKIP_HIDPI_ATTR = "1" }
+Write-Host "::endgroup::"
+
 # 5) Locate Inno Setup (preinstalled on windows-latest; choco fallback)
 $iscc = $null
 $candidates = @()
