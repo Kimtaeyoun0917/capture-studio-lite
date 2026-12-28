@@ -194,7 +194,7 @@ Write-Host "::endgroup::"
 # event loop running. This is NOT covered by --self-test and is the path that failed for users.
 Write-Host "::group::Plain startup smoke test (double-click path: window shown + event loop alive)"
 Invoke-PlainStartupProbe $onedirExe "onedir"
-Invoke-PlainStartupProbe $portableExe "portable" 15
+Invoke-PlainStartupProbe $portableExe "portable" -WaitSeconds 15
 Invoke-PlainStartupProbe $onedirExe "polluted_qt_env" @{ QT_QPA_PLATFORM = "offscreen"; QT_QPA_PLATFORMTHEME = "qt5ct"; QT_STYLE_OVERRIDE = "Fusion"; QT_QPA_PLATFORM_PLUGIN_PATH = "C:\nonexistent\plugins"; QT_SCALE_FACTOR = "2" }
 Write-Host "::endgroup::"
 
