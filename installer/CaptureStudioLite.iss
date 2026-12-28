@@ -15,7 +15,7 @@
 
 #define MyAppName "Capture Studio Lite"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.1"
+  #define MyAppVersion "1.1.2"
 #endif
 #define MyAppPublisher "Capture Studio Lite"
 #define MyAppExeName "CaptureStudioLite.exe"
@@ -71,7 +71,7 @@ Name: "{group}\{#MyAppName} 제거"; Filename: "{uninstallexe}"; Tasks: startmen
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CaptureStudioLite"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{#MyAppName} 바로 실행"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{#MyAppName} 바로 실행 (트레이에서 조용히 시작)"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\SetupTemplate.exe"

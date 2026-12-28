@@ -652,7 +652,7 @@ class MainWindow(QMainWindow):
         self.overlay = None
         self.editor: Optional["CaptureResultWindow"] = None
         self._really_quit = False
-        self._notified_tray = False
+        self._launcher_was_visible = False
 
         self.setWindowTitle("Capture Studio Lite 실행창")
         self.setWindowIcon(get_icon("rect_capture", "#2563EB", 28))
@@ -768,6 +768,16 @@ class MainWindow(QMainWindow):
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
+    def start_in_tray(self) -> None:
+        """Silent startup: keep only the tray icon (no launcher window, no balloon/toast notification).
+
+        Used for every normal launch, whether Windows starts the app or the user runs it directly.
+        """
+        self._launcher_was_visible = False
+        if not self.tray.isVisible():
+            self.tray.show()
+        self.hide()
+
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self._show_launcher()
@@ -809,6 +819,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "전역 단축키 등록 오류", f"일부 단축키를 등록할 수 없습니다:\n{msg}")
 
     def _hide_windows_for_capture(self):
+        self._launcher_was_visible = self.isVisible()
         self.hide()
         if self.editor is not None and self.editor.isVisible():
             self.editor.hide()
@@ -853,8 +864,13 @@ class MainWindow(QMainWindow):
 
     def _on_capture_cancel(self):
         self.overlay = None
-        self.showNormal()
-        self.activateWindow()
+        # Only bring the launcher back if it was open before the capture started; a tray-resident
+        # launch stays in the tray silently when a capture is cancelled.
+        if getattr(self, "_launcher_was_visible", False):
+            self._launcher_was_visible = False
+            self.showNormal()
+            self.activateWindow()
+            self.raise_()
 
     def _ensure_editor(self) -> "CaptureResultWindow":
         if self.editor is None:
@@ -939,18 +955,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if not self._really_quit and hasattr(self, "tray") and self.tray.isVisible():
+            # Closing hides silently to the tray; no tray balloon/toast notification.
             event.ignore()
             self.hide()
-            if not self._notified_tray:
-                self._notified_tray = True
-                gh = self.storage.settings.get("global_hotkeys", {})
-                hk = gh.get("fixed_capture", "Ctrl+Shift+1")
-                self.tray.showMessage(
-                    "Capture Studio Lite",
-                    f"트레이에서 계속 실행 중입니다. 언제든 {hk} 로 캡처할 수 있습니다.",
-                    QSystemTrayIcon.Information,
-                    2500,
-                )
             return
         self.hotkey_mgr.unregister_all()
         if hasattr(self, "tray"):
@@ -1057,12 +1064,49 @@ def _show_fatal_message(text: str) -> None:
         pass
 
 
+SINGLE_INSTANCE_MUTEX_NAME = "Local\\CaptureStudioLite_SingleInstance"
+_SINGLE_INSTANCE_MUTEX_HANDLES = {}
+
+
+def _acquire_single_instance_mutex(name: Optional[str] = None) -> bool:
+    """Return False when another Capture Studio Lite instance is already resident.
+
+    A second launch (e.g. double-clicking the shortcut while the app sits in the tray) would add a
+    duplicate tray icon and fail to register the global hotkeys, so it exits silently instead.
+    The handle stays open for the lifetime of the process and is released by Windows on exit.
+    """
+    if sys.platform != "win32":
+        return True
+    mutex_name = name or SINGLE_INSTANCE_MUTEX_NAME
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateMutexW(None, False, mutex_name)
+        if not handle:
+            _startup_trace("single_instance mutex failed err=%d" % ctypes.get_last_error())
+            return True
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _SINGLE_INSTANCE_MUTEX_HANDLES[mutex_name] = handle
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _startup_trace("single_instance check error: %r" % (exc,))
+        return True
+
+
 def _run_app() -> int:
     _startup_trace(
         "startup begin exe=%s frozen=%s meipass=%s cwd=%s platform=%s"
         % (getattr(sys, "executable", ""), getattr(sys, "frozen", False), getattr(sys, "_MEIPASS", ""), os.getcwd(), sys.platform)
     )
     _startup_trace("qt env=" + repr({k: v for k, v in os.environ.items() if k.startswith("QT_")}))
+    if not _acquire_single_instance_mutex():
+        _startup_trace("already_running_exit")
+        return 0
     _sanitize_qt_environment()
     _startup_trace("env_sanitized")
     # Qt 5.15's Windows platform plugin sets per-monitor DPI awareness itself (Qt default); no manual DPI API
@@ -1075,8 +1119,10 @@ def _run_app() -> int:
     app.setQuitOnLastWindowClosed(False)
     win = MainWindow()
     _startup_trace("mainwindow_created")
-    win.show()
-    _startup_trace("window_shown")
+    # Silent tray startup for every launch (Windows startup entry or a direct double-click):
+    # no launcher window, no tray balloon/toast. Tray click / hotkeys open the UI on demand.
+    win.start_in_tray()
+    _startup_trace("tray_started window_visible=%d" % (1 if win.isVisible() else 0))
     rc = app.exec_()
     _startup_trace("exec_returned:%d" % rc)
     return rc

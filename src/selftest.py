@@ -112,6 +112,56 @@ def run_self_test(main_mod, out_path=None) -> int:
         assert "PIL" not in sys.modules, "PIL was imported at startup"
         checks.append("lazy_imports")
 
+        # 1b) Silent tray startup: the launcher is created hidden, the tray icon is visible and
+        # start_in_tray() never shows the launcher (Windows startup entry or a direct double-click).
+        assert not win.isVisible(), "launcher window must not be visible at startup"
+        win.start_in_tray()
+        _pump(app, 5)
+        assert not win.isVisible(), "start_in_tray() must keep the launcher hidden"
+        assert win.tray.isVisible(), "tray icon must be visible after start_in_tray()"
+        checks.append("silent_tray_start")
+
+        # 1c) Tray click opens the launcher; closing it hides to the tray with no balloon/toast.
+        balloon_calls = []
+        _orig_show_message = win.tray.showMessage
+        win.tray.showMessage = lambda *a, **k: balloon_calls.append(a)
+        try:
+            win._show_launcher()
+            _pump(app, 5)
+            assert win.isVisible(), "tray click must still open the launcher"
+            win.close()
+            _pump(app, 5)
+            assert not win.isVisible(), "closing the launcher must hide it to the tray"
+            assert not balloon_calls, "tray balloon notification must not be shown"
+        finally:
+            win.tray.showMessage = _orig_show_message
+        checks.append("silent_close_to_tray")
+
+        # 1d) Cancelling a capture returns to the previous state: hidden in tray stays hidden;
+        # a launcher that was open before the capture comes back.
+        win.start_in_tray()
+        win._hide_windows_for_capture()
+        assert not win.isVisible()
+        win._on_capture_cancel()
+        _pump(app, 5)
+        assert not win.isVisible(), "cancelling a capture from tray mode must not pop the launcher"
+        win._show_launcher()
+        _pump(app, 5)
+        win._hide_windows_for_capture()
+        win._on_capture_cancel()
+        _pump(app, 5)
+        assert win.isVisible(), "cancelling a capture must restore the launcher that was open"
+        win.hide()
+        _pump(app, 5)
+        checks.append("capture_cancel_keeps_tray_state")
+
+        # 1e) Single-instance guard (Windows only): a second launch is declined while the first lives.
+        if sys.platform == "win32":
+            mtx = "Local\\CaptureStudioLite_SelfTest_" + uuid.uuid4().hex
+            assert main_mod._acquire_single_instance_mutex(mtx) is True
+            assert main_mod._acquire_single_instance_mutex(mtx) is False, "second instance must be declined"
+            checks.append("single_instance_mutex")
+
         # 2) Storage round-trip (SQLite + settings).
         svc = win.storage
         assert svc.settings["auto_save_dir"] == storage_mod.CAPTURES_DIR

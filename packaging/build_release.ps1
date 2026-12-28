@@ -11,7 +11,7 @@ if (Test-Path $versionFile) {
     $fileVersion = (Get-Content $versionFile -Raw).Trim()
     if ($fileVersion) { $Version = $fileVersion }
 }
-if (-not $Version) { $Version = "1.1.1" }
+if (-not $Version) { $Version = "1.1.2" }
 Write-Host "Release version: $Version"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
@@ -147,6 +147,54 @@ function Invoke-SelfTestWithTimeout([string]$ExePath, [string]$OutFile, [int]$Ti
     throw $lastError
 }
 
+function Get-CaptureStudioVisibleWindows {
+    # Lists visible top-level windows owned by any running CaptureStudioLite process.
+    # v1.1.2 starts silently in the tray, so the plain-startup smoke test expects this list to be empty.
+    if (-not ("CslWindowProbe" -as [type])) {
+        Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CslWindowProbe {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+    public static List<string> VisibleWindows(int[] pids) {
+        var wanted = new HashSet<uint>();
+        foreach (var p in pids) wanted.Add((uint)p);
+        var found = new List<string>();
+        EnumWindows((h, l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (wanted.Contains(pid) && IsWindowVisible(h)) {
+                var sb = new StringBuilder(256);
+                GetWindowText(h, sb, sb.Capacity);
+                found.Add(pid + ":" + sb.ToString());
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+"@
+    }
+    $pids = @(Get-Process -Name "CaptureStudioLite" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if ($pids.Count -eq 0) { return @() }
+    return @([CslWindowProbe]::VisibleWindows([int[]]$pids))
+}
+
+function Wait-CaptureStudioExit([int]$TimeoutMs = 5000) {
+    # Waits until every CaptureStudioLite process is gone so the single-instance mutex is released
+    # before the next probe starts.
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Get-Process -Name "CaptureStudioLite" -ErrorAction SilentlyContinue)) { return }
+        Start-Sleep -Milliseconds 150
+    }
+}
+
 function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$EnvVars = @{}, [int]$WaitSeconds = 8) {
     $trace = Join-Path $env:RUNNER_TEMP ("csl_plain_" + $Label + ".txt")
     if (Test-Path $trace) { Remove-Item $trace -Force }
@@ -159,15 +207,26 @@ function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$
     $p = [System.Diagnostics.Process]::Start($psi)
     $exited = $p.WaitForExit($WaitSeconds * 1000)
     $code = $null
+    $visibleWindows = @()
     if ($exited) {
         $code = $p.ExitCode
     } else {
+        # Silent tray startup: while the app is resident, no launcher window may be visible.
+        $visibleWindows = @(Get-CaptureStudioVisibleWindows)
+        if ($visibleWindows.Count -gt 0) {
+            try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
+            try { $p.WaitForExit(5000) | Out-Null } catch { }
+            Wait-CaptureStudioExit
+            throw "plain startup for $Label showed a visible window (expected silent tray start): $($visibleWindows -join ', ')"
+        }
         try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
+        try { $p.WaitForExit(5000) | Out-Null } catch { }
+        Wait-CaptureStudioExit
     }
     Start-Sleep -Milliseconds 600
     $tr = @()
     if (Test-Path $trace) { $tr = @(Get-Content $trace -Encoding UTF8) }
-    Write-Host ("PLAIN[{0}] exited={1} trace: {2}" -f $Label, $exited, ($tr -join " > "))
+    Write-Host ("PLAIN[{0}] exited={1} visible_windows={2} trace: {3}" -f $Label, $exited, $visibleWindows.Count, ($tr -join " > "))
     if ($exited) {
         try {
             $ev = Get-WinEvent -FilterHashtable @{LogName = 'Application'; Id = 1000} -MaxEvents 8 -ErrorAction Stop | Where-Object { $_.Message -match 'CaptureStudioLite\.exe' } | Select-Object -First 1
@@ -177,8 +236,14 @@ function Invoke-PlainStartupProbe([string]$ExePath, [string]$Label, [hashtable]$
         if (Test-Path $startupLog) { Write-Host ("  startup.log: " + ((Get-Content $startupLog -Raw -Encoding UTF8) -replace "`r?`n", " | ")) }
         throw "plain startup failed for $Label (exit code $code): $ExePath"
     }
-    if (-not ($tr -contains "window_shown")) {
-        throw "plain startup for $Label never reached window_shown: $($tr -join ' > ')"
+    if ($tr -contains "window_shown") {
+        throw "plain startup for $Label showed the launcher window (window_shown): $($tr -join ' > ')"
+    }
+    if (-not ($tr | Where-Object { $_ -like "tray_started*" })) {
+        throw "plain startup for $Label never reached tray_started: $($tr -join ' > ')"
+    }
+    if (-not ($tr | Where-Object { $_ -like "tray_started*window_visible=0*" })) {
+        throw "plain startup for $Label reported a visible launcher window: $($tr -join ' > ')"
     }
     if (-not ($tr | Where-Object { $_ -like "qapp_created:windows*" })) {
         throw "plain startup for $Label did not use the windows Qt platform: $($tr -join ' > ')"
@@ -190,9 +255,9 @@ Invoke-SelfTestWithTimeout $onedirExe (Join-Path $env:RUNNER_TEMP "csl_selftest_
 Invoke-SelfTestWithTimeout $portableExe (Join-Path $env:RUNNER_TEMP "csl_selftest_build_portable.json")
 Write-Host "::endgroup::"
 
-# Real double-click path (no arguments): QApplication on the native windows platform, launcher window shown,
-# event loop running. This is NOT covered by --self-test and is the path that failed for users.
-Write-Host "::group::Plain startup smoke test (double-click path: window shown + event loop alive)"
+# Real double-click path (no arguments): QApplication on the native windows platform, silent tray start
+# (no visible launcher window, tray_started trace) and event loop alive. This is NOT covered by --self-test.
+Write-Host "::group::Plain startup smoke test (double-click path: silent tray start, no visible window, event loop alive)"
 Invoke-PlainStartupProbe $onedirExe "onedir"
 Invoke-PlainStartupProbe $portableExe "portable" -WaitSeconds 15
 Invoke-PlainStartupProbe $onedirExe "polluted_qt_env" @{ QT_QPA_PLATFORM = "offscreen"; QT_QPA_PLATFORMTHEME = "qt5ct"; QT_STYLE_OVERRIDE = "Fusion"; QT_QPA_PLATFORM_PLUGIN_PATH = "C:\nonexistent\plugins"; QT_SCALE_FACTOR = "2" }
@@ -263,14 +328,22 @@ $notesFile = Join-Path $env:RUNNER_TEMP "csl_release_notes.md"
 $setupMB = "{0:N1}" -f ($setupSize / 1MB)
 $portableMB = "{0:N1}" -f ($portableSize / 1MB)
 $notes = @"
-Capture Studio Lite v$Version — Windows 11 실행 안정성 수정 (Windows 10/11용 화면 캡처·이미지 편집 프로그램)
+Capture Studio Lite v$Version — 무음 트레이 시작 (Windows 10/11용 화면 캡처·이미지 편집 프로그램)
 
 ## 다운로드
 - **CaptureStudioLite_Setup.exe** ($setupMB MB) — 권장: 설치 프로그램. 설치 경로 선택, 바탕화면·시작 메뉴 바로가기, Windows 시작 시 자동 실행 옵션, 설정 앱 제거 등록을 지원합니다.
 - **CaptureStudioLite.exe** ($portableMB MB) — 설치 없이 단독 실행하는 포터블 버전
 별도의 Python 설치는 필요 없습니다.
 
-## v$Version 수정 내역 (Windows 11 '실행해도 아무 반응 없음' 대응)
+## v$Version 수정 내역 (실행하면 창·알림 없이 바로 트레이로 조용히 시작)
+- **조용한 트레이 시작**: Windows 시작 시 자동 실행이든 바로가기·EXE 직접 실행이든 실행창을 띄우지 않고 시스템 트레이 아이콘만 조용히 나타납니다. 시작할 때 풍선/토스트 알림도 띄우지 않습니다.
+- **트레이에서 그대로 사용**: 트레이 아이콘 좌클릭/더블클릭 → 실행창, 우클릭 → 직접지정·자유형·전체화면 캡처·설정·매뉴얼 메뉴. 전역 단축키(Ctrl+Shift+1/2/3)와 캡처·편집 기능은 그대로입니다.
+- **닫을 때도 조용히**: 실행창의 X를 눌러도 알림 없이 트레이로 숨습니다(완전 종료는 트레이 우클릭 → 완전 종료).
+- **캡처 취소 동작 정리**: 트레이 상태에서 캡처를 취소(Esc)하면 실행창을 다시 띄우지 않고 트레이에 머뭅니다. 실행창을 열어 둔 상태에서 취소한 경우에만 실행창이 돌아옵니다.
+- **중복 실행 방지**: 이미 트레이에서 실행 중일 때 다시 실행하면 트레이 아이콘을 두 개 만들지 않고 조용히 종료합니다.
+- **유지**: %LOCALAPPDATA%\CaptureStudioLite\startup.log 시작 진단 기록과 시작 실패 오류 안내, Qt 환경변수 격리, 저장 경로 폴백은 v1.1.1 그대로 유지합니다. CI 일반 실행 스모크 테스트는 이제 창이 보이지 않는 무음 트레이 시작을 검증합니다.
+
+## v1.1.1 수정 내역 (Windows 11 '실행해도 아무 반응 없음' 대응)
 - **시작 로그·오류 안내**: 시작 단계마다 %LOCALAPPDATA%\CaptureStudioLite\startup.log에 기록하고, 시작 중 오류가 나면 조용히 종료하지 않고 원인과 로그 경로를 오류 창으로 보여 줍니다(네이티브 크래시도 faulthandler로 기록).
 - **Qt 환경변수 격리**: 다른 프로그램이 남긴 QT_QPA_PLATFORM·QT_QPA_PLATFORMTHEME·QT_PLUGIN_PATH·QT_STYLE_OVERRIDE·배율 변수 등이 창 없이 종료·숨김을 일으키지 않도록 앱이 무시하고 번들된 Qt 플러그인(windows)을 강제로 사용합니다.
 - **DPI 초기화 정리**: 직접 호출하던 DPI API를 제거하고 Qt 5.15의 기본 per-monitor DPI 처리를 사용해 Qt 초기화 충돌 여지를 없앴습니다.

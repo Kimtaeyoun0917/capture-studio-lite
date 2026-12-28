@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Mandatory = $true)][string]$SetupExe,
-    [string]$Version = "1.1.1"
+    [string]$Version = "1.1.2"
 )
 
 $ErrorActionPreference = "Stop"
@@ -109,9 +109,54 @@ function Invoke-SelfTest([string]$exePath, [string]$outFile) {
     Assert-True $false $lastError
 }
 
+function Get-CaptureStudioVisibleWindows {
+    # Visible top-level windows owned by any running CaptureStudioLite process (expected: none at startup).
+    if (-not ("CslWindowProbe" -as [type])) {
+        Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CslWindowProbe {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+    public static List<string> VisibleWindows(int[] pids) {
+        var wanted = new HashSet<uint>();
+        foreach (var p in pids) wanted.Add((uint)p);
+        var found = new List<string>();
+        EnumWindows((h, l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (wanted.Contains(pid) && IsWindowVisible(h)) {
+                var sb = new StringBuilder(256);
+                GetWindowText(h, sb, sb.Capacity);
+                found.Add(pid + ":" + sb.ToString());
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+"@
+    }
+    $pids = @(Get-Process -Name "CaptureStudioLite" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    if ($pids.Count -eq 0) { return @() }
+    return @([CslWindowProbe]::VisibleWindows([int[]]$pids))
+}
+
+function Wait-CaptureStudioExit([int]$TimeoutMs = 5000) {
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Get-Process -Name "CaptureStudioLite" -ErrorAction SilentlyContinue)) { return }
+        Start-Sleep -Milliseconds 150
+    }
+}
+
 function Invoke-PlainStartup([string]$exePath, [string]$label) {
     # Simulates a user double-clicking the installed EXE: no arguments, native windows Qt platform,
-    # launcher window must appear and the event loop must stay alive.
+    # silent tray start (no visible launcher window, no window_shown trace) and the event loop stays alive.
     $trace = Join-Path $env:RUNNER_TEMP ("csl_plain_verify_" + $label + ".txt")
     if (Test-Path $trace) { Remove-Item $trace -Force }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -128,12 +173,18 @@ function Invoke-PlainStartup([string]$exePath, [string]$label) {
         if (Test-Path $startupLog) { Write-Host ("startup.log: " + ((Get-Content $startupLog -Raw -Encoding UTF8) -replace "`r?`n", " | ")) }
         Assert-True $false ("plain startup exited early for $label (exit code {0})" -f $p.ExitCode)
     }
+    $visibleWindows = @(Get-CaptureStudioVisibleWindows)
     try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
+    try { $p.WaitForExit(5000) | Out-Null } catch { }
+    Wait-CaptureStudioExit
     Start-Sleep -Milliseconds 500
     $tr = @()
     if (Test-Path $trace) { $tr = @(Get-Content $trace -Encoding UTF8) }
-    Write-Host ("PLAIN[{0}] alive trace: {1}" -f $label, ($tr -join " > "))
-    Assert-True ($tr -contains "window_shown") "plain startup for $label never reached window_shown"
+    Write-Host ("PLAIN[{0}] alive visible_windows={1} trace: {2}" -f $label, $visibleWindows.Count, ($tr -join " > "))
+    Assert-True ($visibleWindows.Count -eq 0) ("plain startup for $label showed a visible window (expected silent tray start): " + ($visibleWindows -join ", "))
+    Assert-True (-not ($tr -contains "window_shown")) "plain startup for $label showed the launcher window (window_shown)"
+    Assert-True ([bool]($tr | Where-Object { $_ -like "tray_started*" })) "plain startup for $label never reached tray_started"
+    Assert-True ([bool]($tr | Where-Object { $_ -like "tray_started*window_visible=0*" })) "plain startup for $label reported a visible launcher window"
     Assert-True ([bool]($tr | Where-Object { $_ -like "qapp_created:windows*" })) "plain startup for $label did not use the windows Qt platform"
 }
 
