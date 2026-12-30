@@ -115,7 +115,7 @@ def set_windows_startup(enabled: bool, exe_path: Optional[str] = None) -> None:
     except Exception:
         pass
 
-from PyQt5.QtCore import Qt, QSize, QTimer
+from PyQt5.QtCore import Qt, QSize, QTimer, pyqtSignal
 from PyQt5.QtGui import QGuiApplication, QImage, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
@@ -151,14 +151,15 @@ if TYPE_CHECKING:
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, storage: StorageService, hotkey_mgr: GlobalHotkeyManager, on_applied, parent=None, on_save_editor_prefs=None):
+    def __init__(self, storage: StorageService, hotkey_mgr: GlobalHotkeyManager, on_applied, parent=None, on_save_editor_prefs=None, main_window=None):
         super().__init__(parent)
         self.storage = storage
         self.hotkey_mgr = hotkey_mgr
         self.on_applied = on_applied
         self.on_save_editor_prefs = on_save_editor_prefs
+        self.main_window = main_window
         self.setWindowTitle("Capture Studio Lite - 환경설정 및 단축키")
-        self.resize(650, 610)
+        self.resize(760, 640)
         self.setStyleSheet(
             """
             QDialog { background-color: #F8FAFC; color: #1F2937; }
@@ -175,7 +176,7 @@ class SettingsDialog(QDialog):
                 border-bottom: none;
                 border-top-left-radius: 6px;
                 border-top-right-radius: 6px;
-                padding: 8px 16px;
+                padding: 7px 9px;
                 margin-right: 2px;
                 font-family: '맑은 고딕';
                 font-size: 12px;
@@ -383,6 +384,15 @@ class SettingsDialog(QDialog):
 
         v4.addStretch()
         tabs.addTab(t4, "저장 / 백업 / 초기화")
+
+        # Tab 5: Update + automatic backup & rollback (lazy import keeps startup light)
+        try:
+            from update_dialog import UpdatePanel
+
+            self.update_panel = UpdatePanel(self.storage, main_window=main_window)
+            tabs.addTab(self.update_panel, "업데이트")
+        except Exception:
+            self.update_panel = None
 
         lay.addWidget(tabs)
 
@@ -646,6 +656,8 @@ class MainWindow(QMainWindow):
     Compact ALCapture-style Launcher Bar (Image 1) + Single-Instance Result/Editor Window (Image 2).
     """
 
+    update_available_sig = pyqtSignal(object)
+
     def __init__(self):
         super().__init__()
         self.storage = StorageService()
@@ -653,6 +665,7 @@ class MainWindow(QMainWindow):
         self.editor: Optional["CaptureResultWindow"] = None
         self._really_quit = False
         self._launcher_was_visible = False
+        self.update_available_sig.connect(self._notify_update_available)
 
         self.setWindowTitle("Capture Studio Lite 실행창")
         self.setWindowIcon(get_icon("rect_capture", "#2563EB", 28))
@@ -740,6 +753,7 @@ class MainWindow(QMainWindow):
         menu.addAction("📖 초보자 매뉴얼 (사용법)", self.open_manual)
         menu.addSeparator()
         menu.addAction("단축키 / 환경설정", self.open_settings)
+        menu.addAction("🔄 업데이트 확인...", self.open_update_dialog)
         menu.addAction("자동 저장 폴더 변경...", self._choose_autosave_folder)
         menu.addAction("자동 저장 폴더 열기", self._open_autosave_folder)
         menu.addSeparator()
@@ -761,6 +775,7 @@ class MainWindow(QMainWindow):
         tmenu.addAction("실행창 열기", self._show_launcher)
         tmenu.addAction("캡처목록 / 편집창 열기", self.open_result_window)
         tmenu.addAction("단축키 / 환경설정", self.open_settings)
+        tmenu.addAction("🔄 업데이트 확인...", self.open_update_dialog)
         tmenu.addAction("📖 초보자 매뉴얼", self.open_manual)
         tmenu.addSeparator()
         tmenu.addAction("완전 종료", self.quit_app)
@@ -772,11 +787,49 @@ class MainWindow(QMainWindow):
         """Silent startup: keep only the tray icon (no launcher window, no balloon/toast notification).
 
         Used for every normal launch, whether Windows starts the app or the user runs it directly.
+        A background update check is scheduled only when the user enabled '시작 시 업데이트 확인' (default OFF).
         """
         self._launcher_was_visible = False
         if not self.tray.isVisible():
             self.tray.show()
         self.hide()
+        self._maybe_schedule_startup_update_check()
+
+    def _maybe_schedule_startup_update_check(self) -> None:
+        """Only when the user opted in (default OFF): silently check for a newer release after startup."""
+        if not bool(self.storage.settings.get("check_updates_on_startup", False)):
+            return
+        QTimer.singleShot(3000, self._run_startup_update_check)
+
+    def _run_startup_update_check(self) -> None:
+        import threading
+
+        def work():
+            try:
+                import updater
+
+                res = updater.check_for_update()
+                if res.get("has_update"):
+                    self.update_available_sig.emit(res)
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    _startup_trace("startup update check skipped: %r" % (exc,))
+                except Exception:
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _notify_update_available(self, res: dict) -> None:
+        # Only reached when the user enabled '시작 시 업데이트 확인' (default OFF).
+        try:
+            self.tray.showMessage(
+                "Capture Studio Lite 업데이트",
+                f"새 버전 v{res.get('latest')}이(가) 있습니다. 트레이 메뉴 → 업데이트 확인...에서 설치할 수 있습니다.",
+                QSystemTrayIcon.Information,
+                8000,
+            )
+        except Exception:
+            pass
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -796,6 +849,35 @@ class MainWindow(QMainWindow):
             self.editor.save_editor_prefs(show_toast=False)
             self.editor._allow_close = True
             self.editor.close()
+        QApplication.instance().quit()
+
+    def shutdown_for_update(self):
+        """Exit cleanly right after the detached update/rollback helper was launched.
+
+        Releases hotkeys, saves editor prefs, hides the tray icon and closes the single-instance
+        mutex handle so the helper can swap files and relaunch immediately.
+        """
+        self._really_quit = True
+        try:
+            self.hotkey_mgr.unregister_all()
+        except Exception:
+            pass
+        if hasattr(self, "tray"):
+            try:
+                self.tray.hide()
+            except Exception:
+                pass
+        if self.editor is not None:
+            try:
+                self.editor.save_editor_prefs(show_toast=False)
+            except Exception:
+                pass
+            try:
+                self.editor._allow_close = True
+                self.editor.close()
+            except Exception:
+                pass
+        _release_single_instance_mutex()
         QApplication.instance().quit()
 
     def _register_hotkeys(self, show_warning: bool = False):
@@ -950,7 +1032,16 @@ class MainWindow(QMainWindow):
             self._on_settings_applied,
             parent=self,
             on_save_editor_prefs=save_cb,
+            main_window=self,
         )
+        dlg.exec_()
+
+    def open_update_dialog(self):
+        from update_dialog import UpdateDialog
+
+        if self.editor is not None:
+            self.editor.save_editor_prefs(show_toast=False)
+        dlg = UpdateDialog(self.storage, main_window=self, parent=self)
         dlg.exec_()
 
     def closeEvent(self, event):
@@ -1096,6 +1187,25 @@ def _acquire_single_instance_mutex(name: Optional[str] = None) -> bool:
     except Exception as exc:  # noqa: BLE001
         _startup_trace("single_instance check error: %r" % (exc,))
         return True
+
+
+def _release_single_instance_mutex() -> None:
+    """Close our named mutex handle early (e.g. right before an update helper relaunches us)."""
+    if sys.platform != "win32":
+        _SINGLE_INSTANCE_MUTEX_HANDLES.clear()
+        return
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        for name, handle in list(_SINGLE_INSTANCE_MUTEX_HANDLES.items()):
+            try:
+                kernel32.CloseHandle(handle)
+            except Exception:
+                pass
+            _SINGLE_INSTANCE_MUTEX_HANDLES.pop(name, None)
+    except Exception:
+        _SINGLE_INSTANCE_MUTEX_HANDLES.clear()
 
 
 def _run_app() -> int:

@@ -60,15 +60,16 @@ QT_EXCLUDES = [
 # --- unused Python standard library modules ---
 # NOTE: zipfile, shutil, pathlib, urllib.parse and ipaddress are kept because PyInstaller's
 # pyi_rth_inspect runtime hook imports zipfile at startup (via dataclasses -> inspect).
+# src/updater.py uses urllib.request over HTTPS + subprocess + tempfile/shutil for the detached
+# update helper, so everything those modules import (http, email, ssl, socket, subprocess,
+# hashlib, bisect, quopri, random, calendar, getpass, mimetypes, nturl2path, stringprep,
+# unicodedata) must NOT be excluded.
 STDLIB_EXCLUDES = [
     "unittest", "pydoc", "pydoc_data", "tkinter", "_tkinter", "turtle", "turtledemo",
-    "email", "http", "xml", "xmlrpc", "ftplib", "netrc",
-    "ssl", "_ssl", "socket", "_socket", "select", "selectors", "hashlib", "_hashlib",
+    "xml", "xmlrpc",
     "bz2", "_bz2", "lzma", "_lzma", "gzip", "tarfile",
-    "subprocess", "signal", "statistics", "fractions", "decimal", "_decimal",
-    "unicodedata", "csv", "calendar", "bisect", "colorsys", "getopt", "getpass",
-    "gettext", "mimetypes", "nturl2path", "numbers", "pprint", "py_compile",
-    "quopri", "random", "shlex", "stringprep", "tracemalloc", "argparse",
+    "statistics", "fractions", "decimal", "_decimal",
+    "csv", "colorsys", "shlex", "tracemalloc", "argparse",
     "asyncio", "concurrent", "multiprocessing", "webbrowser", "socketserver",
     "imaplib", "poplib", "smtplib", "telnetlib", "wsgiref", "curses", "dbm",
     "doctest", "ensurepip", "idlelib", "lib2to3", "pdb", "profile", "pstats",
@@ -123,9 +124,7 @@ DROP_BIN_NAMES = {
     "qt5network.dll", "qt5dbus.dll", "qt5svg.dll", "qt5websockets.dll",
     "qt5webchannel.dll", "qt5xml.dll", "qt5printsupport.dll", "qt5sql.dll",
     "qt5test.dll", "qt5multimedia.dll", "qt5opengl.dll",
-    "libcrypto-3.dll", "libssl-3.dll", "libcrypto-3-x64.dll", "libssl-3-x64.dll",
-    "_ssl.pyd", "_hashlib.pyd", "_socket.pyd", "select.pyd", "pyexpat.pyd",
-    "_elementtree.pyd", "_decimal.pyd", "_bz2.pyd", "_lzma.pyd", "unicodedata.pyd",
+    "pyexpat.pyd", "_elementtree.pyd", "_decimal.pyd", "_bz2.pyd", "_lzma.pyd", "unicodedata.pyd",
     "_avif.cp311-win_amd64.pyd", "_webp.cp311-win_amd64.pyd",
     "_imagingcms.cp311-win_amd64.pyd", "_imagingtk.cp311-win_amd64.pyd",
 }
@@ -263,7 +262,22 @@ a = Analysis(
     pathex=[SRC],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=[
+        "updater",
+        "update_dialog",
+        "urllib.request",
+        "urllib.error",
+        "urllib.parse",
+        "http.client",
+        "email.message",
+        "email.parser",
+        "email.utils",
+        "encodings.idna",
+        "ssl",
+        "socket",
+        "subprocess",
+        "tempfile",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

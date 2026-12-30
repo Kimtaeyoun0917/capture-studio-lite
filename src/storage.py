@@ -28,6 +28,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "instant_drag_capture": False,
     "max_history": 999,
     "default_format": "PNG",
+    "check_updates_on_startup": False,
     "global_hotkeys": {
         "fixed_capture": "Ctrl+Shift+1",
         "freeform_capture": "Ctrl+Shift+2",

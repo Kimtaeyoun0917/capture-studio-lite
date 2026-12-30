@@ -11,7 +11,7 @@ if (Test-Path $versionFile) {
     $fileVersion = (Get-Content $versionFile -Raw).Trim()
     if ($fileVersion) { $Version = $fileVersion }
 }
-if (-not $Version) { $Version = "1.1.2" }
+if (-not $Version) { $Version = "1.1.3" }
 Write-Host "Release version: $Version"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
@@ -328,14 +328,22 @@ $notesFile = Join-Path $env:RUNNER_TEMP "csl_release_notes.md"
 $setupMB = "{0:N1}" -f ($setupSize / 1MB)
 $portableMB = "{0:N1}" -f ($portableSize / 1MB)
 $notes = @"
-Capture Studio Lite v$Version — 무음 트레이 시작 (Windows 10/11용 화면 캡처·이미지 편집 프로그램)
+Capture Studio Lite v$Version — 자동 업데이트·자동 백업·롤백 추가 (Windows 10/11용 화면 캡처·이미지 편집 프로그램)
 
 ## 다운로드
-- **CaptureStudioLite_Setup.exe** ($setupMB MB) — 권장: 설치 프로그램. 설치 경로 선택, 바탕화면·시작 메뉴 바로가기, Windows 시작 시 자동 실행 옵션, 설정 앱 제거 등록을 지원합니다.
+- **CaptureStudioLite_Setup.exe** ($setupMB MB) — 권장: 설치 프로그램. 설치 경로 선택, 바탕화면·시작 메뉴 바로가기, Windows 시작 시 자동 실행 옵션, 설정 앱 제거 등록을 지원하며, 프로그램 안에서 바로 새 버전으로 업데이트할 수 있습니다.
 - **CaptureStudioLite.exe** ($portableMB MB) — 설치 없이 단독 실행하는 포터블 버전
 별도의 Python 설치는 필요 없습니다.
 
-## v$Version 수정 내역 (실행하면 창·알림 없이 바로 트레이로 조용히 시작)
+## v$Version 수정 내역 (프로그램 안에서 업데이트 · 자동 백업 · 이전 버전 롤백)
+- **프로그램 내 업데이트**: 설정 창의 '업데이트' 탭 또는 트레이 메뉴(실행창 메뉴) → '업데이트 확인...'에서 GitHub Releases의 최신 버전을 확인하고, '다운로드 및 업데이트' 버튼으로 내려받아 바로 설치할 수 있습니다. 현재 버전(v$Version)과 릴리스 노트, 다운로드 진행률을 표시하고 오프라인·요청 한도 초과·파일 검증 실패 등은 한국어 안내로 처리합니다.
+- **업데이트 전 자동 백업**: 업데이트를 적용하기 전에 현재 실행 중인 버전을 %LOCALAPPDATA%\CaptureStudioLite\backups\v<버전>_<시각>\에 backup_manifest.json과 함께 자동으로 백업합니다(최근 3개 보관). 사용자 캡처·설정 파일은 건드리지 않습니다.
+- **이전 버전으로 롤백**: 같은 창의 '이전 버전으로 롤백' 버튼으로 백업된 이전 버전을 골라 되돌릴 수 있습니다(설치형 Setup은 설치 폴더 복원, 포터블은 EXE 교체 후 자동 재시작).
+- **설치형·포터블 모두 지원**: Setup 설치는 CaptureStudioLite_Setup.exe를 조용히(/SILENT) 실행해 같은 폴더에 덮어 설치한 뒤 자동 재실행하고, 포터블은 실행 중인 EXE를 교체한 뒤 자동 재실행합니다. 교체·복원은 별도의 .cmd 도우미가 프로그램 종료를 기다렸다가 수행합니다.
+- **시작 시 업데이트 확인(선택, 기본 꺼짐)**: 체크하면 트레이로 조용히 시작된 뒤 백그라운드로 새 버전을 확인해 새 버전이 있을 때만 트레이 알림으로 알려 줍니다. 기본값은 꺼짐이라 평소 시작은 지금처럼 조용하고 즉시 뜹니다.
+- **유지**: v1.1.2의 무음 트레이 시작·중복 실행 방지·전역 단축키·캡처/편집 기능은 그대로입니다.
+
+## v1.1.2 수정 내역 (실행하면 창·알림 없이 바로 트레이로 조용히 시작)
 - **조용한 트레이 시작**: Windows 시작 시 자동 실행이든 바로가기·EXE 직접 실행이든 실행창을 띄우지 않고 시스템 트레이 아이콘만 조용히 나타납니다. 시작할 때 풍선/토스트 알림도 띄우지 않습니다.
 - **트레이에서 그대로 사용**: 트레이 아이콘 좌클릭/더블클릭 → 실행창, 우클릭 → 직접지정·자유형·전체화면 캡처·설정·매뉴얼 메뉴. 전역 단축키(Ctrl+Shift+1/2/3)와 캡처·편집 기능은 그대로입니다.
 - **닫을 때도 조용히**: 실행창의 X를 눌러도 알림 없이 트레이로 숨습니다(완전 종료는 트레이 우클릭 → 완전 종료).

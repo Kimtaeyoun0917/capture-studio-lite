@@ -96,7 +96,7 @@ def run_self_test(main_mod, out_path=None) -> int:
         checks.append("qt_app:" + app.platformName())
 
         # 1) Lazy import contract: heavy modules must not load before they are needed.
-        early = [m for m in ("result_editor", "manual_dialog", "capture_overlay") if m in sys.modules]
+        early = [m for m in ("result_editor", "manual_dialog", "capture_overlay", "updater", "update_dialog") if m in sys.modules]
         assert not early, f"heavy modules imported too early: {early}"
 
         import storage as storage_mod
@@ -107,7 +107,7 @@ def run_self_test(main_mod, out_path=None) -> int:
         _progress(out_path, "creating_mainwindow")
         win = main_mod.MainWindow()
         _progress(out_path, "mainwindow_ready")
-        still_early = [m for m in ("result_editor", "manual_dialog", "capture_overlay") if m in sys.modules]
+        still_early = [m for m in ("result_editor", "manual_dialog", "capture_overlay", "updater", "update_dialog") if m in sys.modules]
         assert not still_early, f"heavy modules imported during MainWindow init: {still_early}"
         assert "PIL" not in sys.modules, "PIL was imported at startup"
         checks.append("lazy_imports")
@@ -283,6 +283,104 @@ def run_self_test(main_mod, out_path=None) -> int:
         assert svc2.settings["auto_save_dir"] == storage_mod.CAPTURES_DIR, "foreign auto_save_dir was not reset"
         assert any(p["width"] == 777 and p["height"] == 555 for p in svc2.list_presets())
         checks.append("embedded_backup_restore")
+
+        # 8) Updater: semver compare, release JSON parsing, asset picking, error mapping.
+        _progress(out_path, "updater_test")
+        import updater
+
+        assert updater.parse_version("v1.1.4") == (1, 1, 4)
+        assert updater.is_newer("v1.1.4", "1.1.3") and not updater.is_newer("1.1.3", "1.1.3")
+        assert updater.is_newer("1.1.10", "1.1.9")
+        sample_release = {
+            "tag_name": "v9.9.9",
+            "name": "Capture Studio Lite v9.9.9",
+            "body": "- 샘플 릴리스 노트",
+            "published_at": "2026-12-30T00:00:00Z",
+            "html_url": "https://example.invalid/release",
+            "assets": [
+                {"name": "CaptureStudioLite_Setup.exe", "browser_download_url": "https://example.invalid/s.exe", "size": 111},
+                {"name": "CaptureStudioLite.exe", "browser_download_url": "https://example.invalid/p.exe", "size": 222},
+            ],
+        }
+        rel = updater.parse_release_payload(sample_release)
+        assert rel["version"] == "9.9.9" and len(rel["assets"]) == 2
+        assert updater.pick_asset(rel["assets"], "setup")["name"] == "CaptureStudioLite_Setup.exe"
+        assert updater.pick_asset(rel["assets"], "portable")["url"] == "https://example.invalid/p.exe"
+        assert updater.pick_asset(rel["assets"], "source") is None
+        sample_check = updater.check_for_update(current=updater.APP_VERSION, mode="portable", http_get=lambda url, timeout: sample_release)
+        assert sample_check["has_update"] and sample_check["latest"] == "9.9.9"
+        assert sample_check["asset"]["name"] == "CaptureStudioLite.exe"
+        assert updater.check_for_update(current="9.9.9", mode="setup", http_get=lambda url, timeout: sample_release)["has_update"] is False
+        got_err = None
+        try:
+            updater.fetch_latest_release(http_get=lambda url, timeout: (_ for _ in ()).throw(updater.UpdateError("offline", "연결 실패")))
+        except updater.UpdateError as e:
+            got_err = e
+        assert got_err is not None and got_err.kind == "offline"
+        checks.append("updater_core")
+
+        # 9) Automatic backup: manifest + snapshot + pruning + helper script generation.
+        _progress(out_path, "updater_backup_test")
+        upd_root = os.path.join(tmp, "updater_root")
+        fake_exe = os.path.join(tmp, "CaptureStudioLite.exe")
+        with open(fake_exe, "wb") as f:
+            f.write(b"MZ" + b"\x00" * 4096)
+        b1 = updater.create_backup(updater.APP_VERSION, "portable", fake_exe, root=upd_root)
+        man = updater.load_backup_manifest(b1)
+        assert man["version"] == updater.APP_VERSION and man["mode"] == "portable"
+        assert man["target_path"] == os.path.abspath(fake_exe) and man["exe_name"] == "CaptureStudioLite.exe"
+        assert os.path.isfile(os.path.join(b1, "CaptureStudioLite.exe")) and man.get("created_at")
+        b_root = updater.backups_dir(upd_root)
+        for i, ts in enumerate(["2026-01-01T00:00:01", "2026-01-02T00:00:01", "2026-01-03T00:00:01"]):
+            d = os.path.join(b_root, f"v1.1.{i}_old")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "CaptureStudioLite.exe"), "wb") as f:
+                f.write(b"MZ" + b"\x00" * 16)
+            with open(os.path.join(d, "backup_manifest.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "version": f"1.1.{i}",
+                        "mode": "portable",
+                        "target_path": os.path.abspath(fake_exe),
+                        "exe_name": "CaptureStudioLite.exe",
+                        "created_at": ts,
+                        "file": "CaptureStudioLite.exe",
+                    },
+                    f,
+                )
+        updater.prune_backups(keep=3, root=upd_root)
+        remaining = updater.list_backups(root=upd_root)
+        assert len(remaining) == 3, f"prune should keep 3 backups, got {len(remaining)}"
+        assert remaining[0]["path"] == b1
+        assert all(m.get("created_at") != "2026-01-01T00:00:01" for m in remaining)
+        scr_portable = updater.build_update_helper_script("portable", 12345, os.path.join(tmp, "new.exe"), fake_exe, os.path.join(tmp, "helper.log"))
+        assert "tasklist" in scr_portable and "copy /Y" in scr_portable and "/SILENT" not in scr_portable
+        scr_setup = updater.build_update_helper_script("setup", 12345, os.path.join(tmp, "CaptureStudioLite_Setup.exe"), fake_exe, os.path.join(tmp, "helper.log"))
+        assert "/SILENT" in scr_setup and "/CLOSEAPPLICATIONS" in scr_setup and "/DIR=" in scr_setup
+        assert "copy /Y" in updater.build_rollback_helper_script(man, 12345, os.path.join(tmp, "helper.log"))
+        setup_man = dict(man, mode="setup", app_dir="app")
+        assert "robocopy" in updater.build_rollback_helper_script(setup_man, 12345, os.path.join(tmp, "helper.log"))
+        checks.append("updater_backup_and_scripts")
+
+        # 10) Update panel UI: version chip, default-off startup check, backup list, result rendering.
+        _progress(out_path, "update_panel_test")
+        from update_dialog import UpdateDialog, UpdatePanel
+
+        panel = UpdatePanel(svc, main_window=win, root=upd_root)
+        assert f"v{updater.APP_VERSION}" in panel.current_ver_label.text()
+        assert panel.start_chk.isChecked() is False, "startup update check must default to OFF"
+        assert panel.rollback_btn.isEnabled() == (panel._mode != "source")
+        panel.show_check_result(sample_check)
+        assert not panel.update_btn.isHidden()
+        assert panel.update_btn.isEnabled() == (panel._mode != "source")
+        panel.show_check_result({"current": updater.APP_VERSION, "latest": updater.APP_VERSION, "has_update": False, "release": {}, "mode": panel._mode, "asset": None})
+        assert "최신 버전" in panel.status_label.text() and panel.update_btn.isHidden()
+        panel.deleteLater()
+        upd_dlg = UpdateDialog(svc, main_window=win, root=upd_root)
+        assert upd_dlg.windowTitle() and upd_dlg.panel is not None
+        upd_dlg.deleteLater()
+        _pump(app, 5)
+        checks.append("update_panel_ui")
 
         result = {"ok": True, "checks": checks}
         _emit("SELFTEST_OK " + json.dumps(result, ensure_ascii=False))
